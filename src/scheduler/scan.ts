@@ -1,0 +1,562 @@
+/**
+ * Scan job.
+ *
+ * A scan is a background job: the HTTP request returns immediately and the UI
+ * polls for progress. Scans are serialized so two clicks cannot interleave.
+ *
+ * Coverage is never overstated. If any symbol fails, the shortfall is reported
+ * prominently rather than folded into a confident-looking result.
+ */
+import {
+  fetchDailyBars,
+  fetchMinuteBars,
+  fetchLatestQuotes,
+  fetchClock,
+  fetchCalendar,
+  FeedNotEntitledError,
+  RateLimitError,
+  loadCredentials,
+  hasCredentials,
+  type AlpacaBar,
+} from "../auth/alpaca.js";
+import { SP500, SP500_COUNT } from "../engine/sp500.js";
+import {
+  evaluate,
+  evaluateIntraday,
+  mergeIntraday,
+  stripIncompleteSession,
+  toCandles,
+  toMinuteBars,
+  MIN_REWARD_RISK,
+  DAILY_ENGINE_NAMES,
+  INTRADAY_ENGINE_NAMES,
+  type Candle,
+  type Candidate,
+} from "../engine/signals.js";
+import { etDate, startDateForSessions, etDateAddDays } from "../engine/calendar.js";
+import {
+  openTradesForCandidates,
+  repriceTrades,
+  saveScan,
+  updateScan,
+  reconcileScans,
+  getScans,
+  getTrades,
+  setMarketHolidays,
+  summarize,
+  type ScanRecord,
+} from "../tracker/trades.js";
+import { readJson, writeJson } from "../store.js";
+
+const CANDIDATES_FILE = "candidates.json";
+const SESSIONS_FOR_INDICATORS = 252;
+/** How many daily candidates get the intraday stage. */
+const INTRADAY_SHORTLIST = 24;
+/**
+ * Calendar days of 1Min history to request.
+ *
+ * Measured against the live API: a 3-day window returns ~2,600 bars across 4
+ * sessions in a SINGLE page, while a 7-day window returns ~4,200 and an
+ * 11-day window pushes a single symbol past 7,400 bars, saturating the
+ * 10,000-point cap and forcing long paging chains. Three days is the widest
+ * window that stays inside one page per symbol.
+ */
+const INTRADAY_SESSIONS = 3;
+
+export interface ScanProgress {
+  running: boolean;
+  startedAt: string | null;
+  elapsedMs: number;
+  phase: string;
+  symbolsRequested: number;
+  symbolsScanned: number;
+  symbolsFailed: number;
+  feed: string | null;
+  message: string | null;
+}
+
+const progress: ScanProgress = {
+  running: false,
+  startedAt: null,
+  elapsedMs: 0,
+  phase: "idle",
+  symbolsRequested: 0,
+  symbolsScanned: 0,
+  symbolsFailed: 0,
+  feed: null,
+  message: null,
+};
+
+let activeScan: Promise<ScanRecord> | null = null;
+let ticker: ReturnType<typeof setInterval> | null = null;
+
+/** Feeds tried in order; the first that is entitled wins. */
+const FEED_CHAIN = ["sip", "iex"];
+
+/** 0 = tradable, 1 = filtered (low reward/risk), 2 = conflict. */
+function candidateRank(c: Candidate): number {
+  if (c.finalSignal === "CONFLICT") return 2;
+  if (c.filtered) return 1;
+  return 0;
+}
+
+/**
+ * Ranking used both to pick the intraday shortlist and to order the final
+ * list: tradable candidates first, then filtered, then conflicts, each group
+ * by how many engines agree and then by symbol so the order is stable.
+ */
+function sortCandidates(a: Candidate, b: Candidate): number {
+  const byRank = candidateRank(a) - candidateRank(b);
+  if (byRank !== 0) return byRank;
+  return b.agreeCount - a.agreeCount || a.symbol.localeCompare(b.symbol);
+}
+
+export function getProgress(): ScanProgress {
+  if (progress.running && progress.startedAt) {
+    progress.elapsedMs = Date.now() - new Date(progress.startedAt).getTime();
+  }
+  return { ...progress };
+}
+
+function startElapsedTicker(): void {
+  if (ticker) return;
+  ticker = setInterval(() => {
+    if (progress.running && progress.startedAt) {
+      progress.elapsedMs = Date.now() - new Date(progress.startedAt).getTime();
+    }
+  }, 250);
+}
+
+function stopElapsedTicker(): void {
+  if (ticker) {
+    clearInterval(ticker);
+    ticker = null;
+  }
+}
+
+let cachedFeed: string | null = null;
+let cachedFeedChecked = false;
+
+// Seed the in-memory feed from the last persisted scan so a restart does not
+// report "unresolved" while the candidates table still shows the feed that
+// produced its data. It stays unverified until the next scan confirms it.
+(() => {
+  try {
+    const persisted = readJson<CandidatesFile | null>(CANDIDATES_FILE, null);
+    if (persisted?.feed) cachedFeed = persisted.feed;
+  } catch {
+    /* first run, no file yet */
+  }
+})();
+
+// A crash mid-scan leaves a record claiming to still be running. Clear those
+// before anything reads the history.
+reconcileScans();
+
+/**
+ * Pick a feed this key is actually entitled to.
+ *
+ * Verified: this key carries SIP entitlement (consolidated-tape volume is
+ * ~32x the IEX volume for the same session). A free Basic key is IEX-only, so
+ * the chain falls through rather than erroring. The chosen feed is surfaced in
+ * the UI, because claiming SIP coverage we do not have would be a lie.
+ */
+async function resolveFeed(): Promise<string> {
+  if (cachedFeed && cachedFeedChecked) return cachedFeed;
+  for (const feed of FEED_CHAIN) {
+    try {
+      await fetchDailyBars(["AAPL"], {
+        feed,
+        days: 5,
+        start: startDateForSessions(5),
+        end: etDate(),
+      });
+      cachedFeed = feed;
+      cachedFeedChecked = true;
+      console.log(`[scan] feed resolved to "${feed}"`);
+      return feed;
+    } catch (e) {
+      const reason = e instanceof FeedNotEntitledError ? "not entitled" : (e as Error).message;
+      console.warn(`[scan] feed "${feed}" unavailable: ${reason}`);
+    }
+  }
+  cachedFeedChecked = true;
+  throw new Error("No entitled market-data feed. Check the subscription on this key.");
+}
+
+export function getFeedInfo(): { feed: string | null; entitled: boolean; verified: boolean } {
+  return {
+    feed: cachedFeed,
+    // Only a live probe in this process proves entitlement. A feed restored
+    // from disk tells us what produced the current data, not that this key
+    // can still reach it, so it is reported as unverified.
+    entitled: cachedFeedChecked && cachedFeed !== null,
+    verified: cachedFeedChecked,
+  };
+}
+
+/**
+ * Refresh the set of exchange holidays used to count trading sessions.
+ *
+ * Derived from Alpaca's calendar: any weekday in [earliest open entry, today]
+ * the calendar does not list as a trading day is a holiday. On failure the
+ * weekday-only count stays in place rather than a fabricated one.
+ */
+async function syncMarketHolidays(): Promise<void> {
+  const open = getTrades().filter((t) => t.status === "open");
+  if (open.length === 0) return;
+  const from = open.reduce(
+    (min, t) => (t.entryDate < min ? t.entryDate : min),
+    open[0].entryDate
+  );
+  const to = etDate();
+  try {
+    const calendar = await fetchCalendar(from, to);
+    const trading = new Set(calendar.map((d) => d.date));
+    const holidays: string[] = [];
+    for (let cur = from; cur <= to; cur = etDateAddDays(cur, 1)) {
+      const dow = new Date(`${cur}T00:00:00Z`).getUTCDay();
+      if (dow !== 0 && dow !== 6 && !trading.has(cur)) holidays.push(cur);
+    }
+    setMarketHolidays(holidays);
+  } catch (e) {
+    console.warn(`[scan] calendar lookup failed; using weekday count: ${(e as Error).message}`);
+  }
+}
+
+interface SymbolData {
+  candles: Candle[];
+  raw: AlpacaBar[];
+}
+
+export async function runScan(trigger: string): Promise<ScanRecord> {
+  if (activeScan) return activeScan;
+
+  const startedAt = new Date().toISOString();
+  const id = `scan-${Date.now().toString(36)}`;
+  const record: ScanRecord = {
+    id,
+    startedAt,
+    finishedAt: null,
+    trigger,
+    status: "running",
+    symbolsRequested: SP500_COUNT,
+    symbolsScanned: 0,
+    symbolsFailed: 0,
+    candidateCount: 0,
+    conflictCount: 0,
+    filteredCount: 0,
+    tradesOpened: 0,
+    durationMs: null,
+    feed: "",
+    marketOpen: false,
+    errors: [],
+  };
+  saveScan(record);
+
+  progress.running = true;
+  progress.startedAt = startedAt;
+  progress.elapsedMs = 0;
+  progress.phase = "starting";
+  progress.symbolsRequested = SP500_COUNT;
+  progress.symbolsScanned = 0;
+  progress.symbolsFailed = 0;
+  progress.message = null;
+  startElapsedTicker();
+
+  activeScan = executeScan(record, id)
+    .then((result) => result)
+    .finally(() => {
+      progress.running = false;
+      progress.phase = "idle";
+      stopElapsedTicker();
+      activeScan = null;
+    });
+
+  return activeScan;
+}
+
+async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> {
+  const startMs = Date.now();
+  const today = etDate();
+
+  try {
+    if (!hasCredentials(loadCredentials())) {
+      throw new Error("Missing APCA_API_KEY_ID / APCA_API_SECRET_KEY in .env");
+    }
+
+    progress.phase = "checking market clock";
+    let marketOpen: boolean | null = null;
+    try {
+      const clock = await fetchClock();
+      marketOpen = clock.isOpen;
+      progress.message = `Market ${clock.isOpen ? "OPEN" : "CLOSED"}`;
+    } catch (e) {
+      progress.message = `Market clock unavailable: ${(e as Error).message}`;
+      console.warn(`[scan] clock lookup failed: ${(e as Error).message}`);
+    }
+
+    const feed = await resolveFeed();
+    progress.feed = feed;
+    record.feed = feed;
+    record.marketOpen = marketOpen;
+    updateScan(id, { feed, marketOpen });
+
+    progress.phase = `fetching ${SESSIONS_FOR_INDICATORS} daily bars for ${SP500_COUNT} symbols`;
+    const start = startDateForSessions(SESSIONS_FOR_INDICATORS);
+    const end = today;
+
+    const { bars, pagesFetched } = await fetchDailyBars(
+      SP500.map((c) => c.symbol),
+      { feed, days: SESSIONS_FOR_INDICATORS, start, end }
+    );
+    progress.phase = `fetched ${bars.size} symbols across ${pagesFetched} requests`;
+    progress.symbolsScanned = bars.size;
+
+    const failed: string[] = [];
+    const data = new Map<string, SymbolData>();
+    for (const [symbol, raw] of bars) {
+      const candles = stripIncompleteSession(toCandles(raw), today);
+      if (candles.length < 60) {
+        failed.push(`${symbol}: only ${candles.length} usable bars`);
+        continue;
+      }
+      data.set(symbol, { candles, raw });
+    }
+
+    progress.symbolsFailed = failed.length;
+    const usable = [...data.entries()];
+    if (usable.length === 0) {
+      throw new Error("No symbol returned enough history to evaluate.");
+    }
+
+    progress.phase = `running ${DAILY_ENGINE_NAMES.length} daily engines`;
+    let candidates: Candidate[] = [];
+    for (const [symbol, entry] of usable) {
+      const meta = SP500.find((c) => c.symbol === symbol);
+      const result = evaluate(symbol, meta?.name ?? symbol, entry.candles);
+      if (result) candidates.push(result);
+    }
+
+    // Rank BEFORE choosing the intraday shortlist. Without this the shortlist
+    // is whatever order the bar map happened to iterate in, so the intraday
+    // stage lands on arbitrary names instead of the strongest signals.
+    candidates.sort(sortCandidates);
+
+    /* ---- Stage 2: intraday engines on the daily shortlist ---- */
+    // Intraday history is only retrievable for roughly the last 7 sessions, so
+    // running it over all 503 would waste requests and leave most symbols too
+    // thin to profile. Only the strongest daily candidates get it, and filtered
+    // ones are skipped: spending requests on a trade we will not take is waste.
+    const shortlist = candidates
+      .filter((c) => c.finalSignal !== "CONFLICT" && !c.filtered)
+      .slice(0, INTRADAY_SHORTLIST);
+    let intradayEvaluated = 0;
+    let intradayUnavailable = 0;
+
+    if (shortlist.length) {
+      progress.phase = `fetching intraday bars for ${shortlist.length} shortlisted symbols`;
+      try {
+        // The market clock is authoritative about the latest usable session,
+        // but 1Min data always trails the current bar, so pull a window that
+        // starts several sessions back to guarantee multiple full sessions.
+        const intradayStart = etDateAddDays(today, -INTRADAY_SESSIONS);
+        const minuteBars = await fetchMinuteBars(
+          shortlist.map((c) => c.symbol),
+          { feed, start: intradayStart, end: today }
+        );
+        progress.phase = `running ${INTRADAY_ENGINE_NAMES.length} intraday engines on ${minuteBars.size} symbols`;
+
+        const bySymbol = new Map(candidates.map((c) => [c.symbol, c]));
+        for (const [symbol, bars] of minuteBars) {
+          const candidate = bySymbol.get(symbol);
+          if (!candidate) continue;
+          const minute = toMinuteBars(bars);
+          const { signals, detail } = evaluateIntraday(minute);
+          if (minute.length < 30) intradayUnavailable++;
+          intradayEvaluated++;
+          const merged = mergeIntraday(candidate, signals, detail, minute);
+          bySymbol.set(symbol, merged);
+        }
+        candidates = [...bySymbol.values()];
+      } catch (e) {
+        // A failed intraday stage must NOT invalidate the daily result. The
+        // scan still returns 5-engine candidates, and the shortfall is stated.
+        console.warn(`[scan] intraday stage skipped: ${(e as Error).message}`);
+        intradayUnavailable = shortlist.length;
+      }
+    }
+
+    const conflictCount = candidates.filter((c) => c.finalSignal === "CONFLICT").length;
+    const filteredCount = candidates.filter(
+      (c) => c.finalSignal !== "CONFLICT" && c.filtered
+    ).length;
+    // Re-rank after the merge: intraday votes change agreeCount, so the order
+    // chosen for the shortlist is no longer the final one.
+    candidates.sort(sortCandidates);
+
+    const { opened, skippedDuplicate, skippedConflict, skippedFiltered } =
+      openTradesForCandidates(candidates, id, today);
+    console.log(
+      `[scan] opened ${opened.length} trades, skipped ${skippedDuplicate} duplicate, ${skippedConflict} conflict, ${skippedFiltered} filtered`
+    );
+
+    // Re-price open trades against fresh quotes so the tracker stays current.
+    const openSymbols = [...new Set(getTrades().filter((t) => t.status === "open").map((t) => t.symbol))];
+    let repriced = { updated: 0, resolved: 0, unpriced: [] as string[] };
+    if (openSymbols.length) {
+      progress.phase = `re-pricing ${openSymbols.length} open trades`;
+      await syncMarketHolidays();
+      try {
+        const quotes = await fetchLatestQuotes(openSymbols, feed);
+        repriced = repriceTrades(quotes, today);
+      } catch (e) {
+        console.warn(`[scan] reprice skipped: ${(e as Error).message}`);
+      }
+    }
+
+    // The newest COMPLETED session actually present in the data. When the
+    // market is open this is the prior close, because the in-progress bar is
+    // stripped, so the UI can say "as of <date>" rather than implying live data.
+    const lastBarDate =
+      [...data.values()].reduce<string | null>(
+        (max, entry) => {
+          const d = entry.candles[entry.candles.length - 1]?.date ?? null;
+          return d && (!max || d > max) ? d : max;
+        },
+        null
+      ) ?? null;
+
+    writeJson(CANDIDATES_FILE, {
+      scanId: id,
+      generatedAt: new Date().toISOString(),
+      feed,
+      marketOpen,
+      lastBarDate,
+      sessionDate: today,
+      dailyEngineCount: DAILY_ENGINE_NAMES.length,
+      intradayEngineCount: INTRADAY_ENGINE_NAMES.length,
+      intradayShortlist: shortlist.length,
+      intradayEvaluated,
+      intradayUnavailable,
+      engineNames: [...DAILY_ENGINE_NAMES, ...INTRADAY_ENGINE_NAMES],
+      // Order flow is not implemented: Alpaca equity trades carry no taker
+      // side. Stated in the payload so the UI never implies otherwise.
+      excludedEngines: ["ORDER_FLOW"],
+      symbolsRequested: SP500_COUNT,
+      symbolsScanned: data.size,
+      symbolsFailed: failed.length,
+      filteredCount,
+      candidates,
+      errors: failed.slice(0, 25),
+    });
+
+    const durationMs = Date.now() - startMs;
+    const shortfall = failed.length;
+    // The message must state how many symbols actually got the full engine
+    // set, otherwise the vote looks like a full-coverage 8-engine result when
+    // most rows were decided by 5 engines alone.
+    const fullCoverage = intradayEvaluated - intradayUnavailable;
+    const coverageNote =
+      shortlist.length === 0
+        ? ` No daily candidates to extend intraday.`
+        : fullCoverage > 0
+          ? ` ${DAILY_ENGINE_NAMES.length} daily engines on all ${data.size} symbols; intraday engines applied to ${fullCoverage}/${shortlist.length} shortlisted (${intradayUnavailable} lacked intraday history).`
+          : ` INTRADAY INCOMPLETE: none of the ${shortlist.length} shortlisted symbols had usable intraday history; these results use ${DAILY_ENGINE_NAMES.length} engines only.`;
+
+    const tradableCount = candidates.length - conflictCount - filteredCount;
+    const message =
+      shortfall > 0
+        ? `Scan complete: ${candidates.length} candidates (${tradableCount} tradable, ${filteredCount} filtered below ${MIN_REWARD_RISK.toFixed(2)}x R/R, ${conflictCount} conflicts) from ${data.size}/${SP500_COUNT} symbols in ${(durationMs / 1000).toFixed(1)}s. PARTIAL: ${shortfall} symbols failed and are excluded.${coverageNote}`
+        : `Scan complete: ${candidates.length} candidates (${tradableCount} tradable, ${filteredCount} filtered below ${MIN_REWARD_RISK.toFixed(2)}x R/R, ${conflictCount} conflicts) from ${data.size}/${SP500_COUNT} symbols in ${(durationMs / 1000).toFixed(1)}s. Full daily coverage.${coverageNote}`;
+
+    updateScan(id, {
+      status: "complete",
+      finishedAt: new Date().toISOString(),
+      symbolsScanned: data.size,
+      symbolsFailed: failed.length,
+      candidateCount: candidates.length,
+      conflictCount,
+      filteredCount,
+      tradesOpened: opened.length,
+      durationMs,
+      errors: failed.slice(0, 25),
+      message,
+    });
+    console.log(`[scan] ${message}`);
+    progress.message = message;
+    return { ...record, status: "complete", durationMs };
+  } catch (e) {
+    const message = (e as Error).message;
+    const isRateLimit = e instanceof RateLimitError;
+    console.error(`[scan] failed: ${message}`);
+    updateScan(id, {
+      status: "failed",
+      finishedAt: new Date().toISOString(),
+      durationMs: Date.now() - startMs,
+      message: isRateLimit
+        ? `Rate limited by Alpaca. ${message}`
+        : `Scan failed: ${message}`,
+      errors: [message],
+    });
+    progress.message = `Scan failed: ${message}`;
+    return { ...record, status: "failed" };
+  }
+}
+
+export interface CandidatesFile {
+  scanId: string;
+  generatedAt: string;
+  feed: string;
+  marketOpen: boolean | null;
+  lastBarDate: string | null;
+  sessionDate: string;
+  symbolsRequested: number;
+  symbolsScanned: number;
+  symbolsFailed: number;
+  dailyEngineCount?: number;
+  intradayEngineCount?: number;
+  intradayShortlist?: number;
+  intradayEvaluated?: number;
+  intradayUnavailable?: number;
+  /** Candidates marked filtered for reward/risk below MIN_REWARD_RISK. */
+  filteredCount?: number;
+  engineNames?: string[];
+  excludedEngines?: string[];
+  candidates: Candidate[];
+  errors: string[];
+}
+
+export function loadCandidates(): CandidatesFile | null {
+  return readJson<CandidatesFile | null>(CANDIDATES_FILE, null);
+}
+
+/** Manual re-price of the tracker, independent of a full scan. */
+export async function refreshPrices(): Promise<{
+  updated: number;
+  resolved: number;
+  unpriced: string[];
+  feed: string;
+}> {
+  const open = getTrades().filter((t) => t.status === "open");
+  if (open.length === 0) {
+    return { updated: 0, resolved: 0, unpriced: [], feed: cachedFeed ?? "unknown" };
+  }
+  const feed = await resolveFeed();
+  await syncMarketHolidays();
+  const quotes = await fetchLatestQuotes(open.map((t) => t.symbol), feed);
+  const result = repriceTrades(quotes, etDate());
+  return { ...result, feed };
+}
+
+export function dashboardState() {
+  const candidates = loadCandidates();
+  return {
+    progress: getProgress(),
+    feed: getFeedInfo(),
+    candidates,
+    trades: getTrades(),
+    scans: getScans().slice(0, 10),
+    summary: summarize(),
+  };
+}

@@ -1,0 +1,24 @@
+{
+  "name": "swingman",
+  "version": "1.0.0",
+  "description": "Swing candidate scanner for US equities (S&P 500) using Alpaca",
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "build": "tsc",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "test": "tsx --test src/**/*.test.ts",
+    "universe": "tsx scripts/generate-universe.ts"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.5.0",
+    "tsx": "^4.16.2",
+    "typescript": "^5.5.4"
+  }
+}
