@@ -33,6 +33,7 @@ import {
   type Candle,
   type Candidate,
 } from "../engine/signals.js";
+import { computeRegime, regimeVeto } from "../engine/regime.js";
 import { etDate, startDateForSessions, etDateAddDays } from "../engine/calendar.js";
 import {
   openTradesForCandidates,
@@ -44,8 +45,10 @@ import {
   getTrades,
   setMarketHolidays,
   summarize,
+  engineScorecard,
   type ScanRecord,
 } from "../tracker/trades.js";
+import { buildNarrative } from "../server/narrative.js";
 import { readJson, writeJson } from "../store.js";
 
 const CANDIDATES_FILE = "candidates.json";
@@ -92,6 +95,27 @@ let ticker: ReturnType<typeof setInterval> | null = null;
 
 /** Feeds tried in order; the first that is entitled wins. */
 const FEED_CHAIN = ["sip", "iex"];
+
+/**
+ * Opt-in scan filters, both OFF by default.
+ *
+ * The backtest showed the regime gate halving trade count without turning a
+ * negative expectancy positive, so neither filter is presumed to help. They are
+ * available to measure live and can be enabled via the environment.
+ */
+const REGIME_GATE = (process.env.SWINGMAN_REGIME_GATE || "false").toLowerCase() === "true";
+const MIN_DOLLAR_VOLUME = Number(process.env.SWINGMAN_MIN_DOLLAR_VOLUME || "0") || 0;
+
+/** Average dollar volume (close x volume) over the last `bars` sessions. */
+function avgDollarVolume(candles: Candle[], bars = 20): number {
+  const n = Math.min(bars, candles.length);
+  if (n === 0) return 0;
+  let sum = 0;
+  for (let i = candles.length - n; i < candles.length; i++) {
+    sum += candles[i].close * candles[i].volume;
+  }
+  return sum / n;
+}
 
 /** 0 = tradable, 1 = filtered (low reward/risk), 2 = conflict. */
 function candidateRank(c: Candidate): number {
@@ -313,6 +337,21 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
     progress.phase = `fetched ${bars.size} symbols across ${pagesFetched} requests`;
     progress.symbolsScanned = bars.size;
 
+    // SPY is an ETF, not an S&P 500 constituent, so it is fetched separately for
+    // the regime read rather than folded into the candidate universe.
+    let spyCandles: Candle[] = [];
+    try {
+      const spy = await fetchDailyBars(["SPY"], {
+        feed,
+        days: SESSIONS_FOR_INDICATORS,
+        start,
+        end,
+      });
+      spyCandles = stripIncompleteSession(toCandles(spy.bars.get("SPY") ?? []), today);
+    } catch (e) {
+      console.warn(`[scan] SPY fetch for regime failed: ${(e as Error).message}`);
+    }
+
     const failed: string[] = [];
     const data = new Map<string, SymbolData>();
     for (const [symbol, raw] of bars) {
@@ -331,11 +370,27 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
     }
 
     progress.phase = `running ${DAILY_ENGINE_NAMES.length} daily engines`;
+    const regime = computeRegime(spyCandles, usable.map(([, entry]) => entry.candles));
     let candidates: Candidate[] = [];
+    let illiquidCount = 0;
+    let gatedCount = 0;
     for (const [symbol, entry] of usable) {
+      if (MIN_DOLLAR_VOLUME > 0 && avgDollarVolume(entry.candles) < MIN_DOLLAR_VOLUME) {
+        illiquidCount++;
+        continue;
+      }
       const meta = SP500.find((c) => c.symbol === symbol);
       const result = evaluate(symbol, meta?.name ?? symbol, entry.candles);
-      if (result) candidates.push(result);
+      if (!result) continue;
+      if (
+        REGIME_GATE &&
+        result.finalSignal !== "CONFLICT" &&
+        regimeVeto(result.finalSignal, regime)
+      ) {
+        gatedCount++;
+        continue;
+      }
+      candidates.push(result);
     }
 
     // Rank BEFORE choosing the intraday shortlist. Without this the shortlist
@@ -440,6 +495,13 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
       intradayEvaluated,
       intradayUnavailable,
       engineNames: [...DAILY_ENGINE_NAMES, ...INTRADAY_ENGINE_NAMES],
+      regime,
+      filters: {
+        regimeGate: REGIME_GATE,
+        minDollarVolume: MIN_DOLLAR_VOLUME,
+        illiquidCount,
+        gatedCount,
+      },
       // Order flow is not implemented: Alpaca equity trades carry no taker
       // side. Stated in the payload so the UI never implies otherwise.
       excludedEngines: ["ORDER_FLOW"],
@@ -523,6 +585,15 @@ export interface CandidatesFile {
   filteredCount?: number;
   engineNames?: string[];
   excludedEngines?: string[];
+  /** Market regime read, for the dashboard. */
+  regime?: import("../engine/regime.js").MarketRegime;
+  /** Which opt-in filters ran and how many candidates they removed. */
+  filters?: {
+    regimeGate: boolean;
+    minDollarVolume: number;
+    illiquidCount: number;
+    gatedCount: number;
+  };
   candidates: Candidate[];
   errors: string[];
 }
@@ -551,12 +622,48 @@ export async function refreshPrices(): Promise<{
 
 export function dashboardState() {
   const candidates = loadCandidates();
+  const trades = getTrades();
+  const scans = getScans();
+  const summary = summarize();
+  const scorecard = engineScorecard();
+  const candList = candidates?.candidates ?? [];
+  const lastScan = scans[0];
+
+  const narrative = buildNarrative({
+    nowISO: new Date().toISOString(),
+    etDate: etDate(),
+    marketOpen: candidates?.marketOpen ?? null,
+    scan: candidates
+      ? {
+          generatedAt: candidates.generatedAt ?? null,
+          feed: candidates.feed ?? null,
+          symbolsScanned: candidates.symbolsScanned,
+          symbolsRequested: candidates.symbolsRequested,
+          symbolsFailed: candidates.symbolsFailed,
+          candidateCount: candList.length,
+          conflictCount: candList.filter((c) => c.finalSignal === "CONFLICT").length,
+          filteredCount:
+            candidates.filteredCount ??
+            candList.filter((c) => c.finalSignal !== "CONFLICT" && c.filtered).length,
+          durationMs: lastScan?.durationMs ?? null,
+          lastBarDate: candidates.lastBarDate ?? null,
+        }
+      : null,
+    candidates: candList,
+    regime: candidates?.regime ?? null,
+    summary,
+    trades,
+    scorecard,
+  });
+
   return {
     progress: getProgress(),
     feed: getFeedInfo(),
     candidates,
-    trades: getTrades(),
-    scans: getScans().slice(0, 10),
-    summary: summarize(),
+    trades,
+    scans: scans.slice(0, 10),
+    summary,
+    scorecard,
+    narrative,
   };
 }

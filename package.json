@@ -8,7 +8,8 @@
     "start": "tsx src/index.ts",
     "build": "tsc",
     "typecheck": "tsc -p tsconfig.check.json",
-    "test": "tsx --test src/**/*.test.ts",
+    "test": "tsx --test \"src/**/*.test.ts\"",
+    "backtest": "tsx scripts/backtest.ts",
     "universe": "tsx scripts/generate-universe.ts"
   },
   "dependencies": {

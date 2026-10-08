@@ -1,0 +1,84 @@
+/**
+ * The narrative is pure text generation from live state, so it is tested with
+ * hand-built inputs rather than the running server.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { buildNarrative, type NarrativeInput } from "./narrative.js";
+
+function input(partial: Partial<NarrativeInput>): NarrativeInput {
+  return {
+    nowISO: "2026-10-08T12:00:00Z",
+    etDate: "2026-10-08",
+    marketOpen: false,
+    scan: null,
+    candidates: [],
+    regime: null,
+    summary: {
+      open: 0,
+      targetHits: 0,
+      stopHits: 0,
+      expired: 0,
+      resolved: 0,
+      winRate: null,
+      avgPnl: null,
+      avgWinPnl: null,
+      avgLossPnl: null,
+    },
+    trades: [],
+    scorecard: [],
+    ...partial,
+  };
+}
+
+test("narrative says nothing has run when there is no scan", () => {
+  const n = buildNarrative(input({}));
+  assert.match(n.headline, /No scan has run yet/);
+  assert.ok(n.expectations.length > 0, "still offers the standing expectation");
+});
+
+test("narrative summarizes the scan, regime and book in plain language", () => {
+  const n = buildNarrative(
+    input({
+      scan: {
+        generatedAt: new Date().toISOString(),
+        feed: "sip",
+        symbolsScanned: 503,
+        symbolsRequested: 503,
+        symbolsFailed: 0,
+        candidateCount: 55,
+        conflictCount: 4,
+        filteredCount: 0,
+        durationMs: 9600,
+        lastBarDate: "2026-10-07",
+      },
+      regime: {
+        benchmark: "SPY",
+        close: 777.2,
+        sma200: 718.6,
+        riskOn: true,
+        breadthAbove: 147,
+        breadthTotal: 503,
+        breadthPct: 29.2,
+      },
+      summary: {
+        open: 158,
+        targetHits: 2,
+        stopHits: 3,
+        expired: 0,
+        resolved: 5,
+        winRate: 40,
+        avgPnl: -1.2,
+        avgWinPnl: 12,
+        avgLossPnl: -4,
+      },
+      trades: [],
+    })
+  );
+  assert.match(n.headline, /55 candidates \(51 tradable, 0 filtered, 4 conflicts\)/);
+  assert.ok(n.paragraphs.some((p) => /SIP feed/.test(p)), "mentions the feed");
+  assert.ok(n.paragraphs.some((p) => /risk-on/.test(p)), "mentions the regime");
+  assert.ok(n.paragraphs.some((p) => /narrow/i.test(p)), "interprets narrow breadth");
+  assert.ok(n.paragraphs.some((p) => /win rate of 40%/.test(p)), "reports the record");
+  assert.ok(n.expectations.some((p) => /long side/.test(p)), "states the long-side bias");
+});

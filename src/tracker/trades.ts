@@ -344,6 +344,51 @@ export function summarize(): TrackerSummary {
   };
 }
 
+export interface EngineScore {
+  engine: string;
+  trades: number;
+  wins: number;
+  winRate: number | null;
+  avgPnl: number | null;
+  /** Mean P&L divided by initial risk, i.e. average R. */
+  avgR: number | null;
+}
+
+/**
+ * Per-engine scorecard over RESOLVED live trades. A trade counts toward every
+ * engine that backed it, so engine rows overlap. Empty until trades resolve,
+ * which is exactly why the backtester exists.
+ */
+export function engineScorecard(): EngineScore[] {
+  const resolved = trades.filter((t) => t.status !== "open");
+  const groups = new Map<string, TrackedTrade[]>();
+  for (const t of resolved) {
+    for (const engine of t.engines) {
+      const bucket = groups.get(engine);
+      if (bucket) bucket.push(t);
+      else groups.set(engine, [t]);
+    }
+  }
+  const mean = (xs: number[]) => (xs.length ? round2(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
+  return [...groups.entries()]
+    .map(([engine, group]) => {
+      const wins = group.filter((t) => t.pnlPct > 0).length;
+      const rMultiples = group.map((t) => {
+        const riskPct = t.entryPrice ? (Math.abs(t.entryPrice - t.stopLoss) / t.entryPrice) * 100 : 0;
+        return riskPct > 0 ? t.pnlPct / riskPct : 0;
+      });
+      return {
+        engine,
+        trades: group.length,
+        wins,
+        winRate: round2((wins / group.length) * 100),
+        avgPnl: mean(group.map((t) => t.pnlPct)),
+        avgR: mean(rMultiples),
+      };
+    })
+    .sort((a, b) => (b.avgR ?? -Infinity) - (a.avgR ?? -Infinity));
+}
+
 export function saveScan(record: ScanRecord): void {
   scans = [record, ...scans.filter((s) => s.id !== record.id)].slice(0, 50);
   writeJson(SCANS_FILE, scans);

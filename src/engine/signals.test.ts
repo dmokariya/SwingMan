@@ -389,6 +389,33 @@ test("filtered is set exactly when reward/risk falls below the floor", () => {
   }
 });
 
+test("engine weights steer the verdict, and a fully zeroed vote is null", () => {
+  const closes: number[] = [];
+  for (let i = 0; i < 70; i++) closes.push(100 + i * 0.15);
+  closes.push(110.5, 111, 112, 113.5);
+  const volumes = closes.map((_, i) => (i >= closes.length - 4 ? 8_000_000 : 1_000_000));
+  const candles = makeCandles(closes, volumes);
+
+  const equal = evaluate("W", "W", candles);
+  const ones = evaluate("W", "W", candles, {
+    EMA_RSI_DIVERGENCE: 1,
+    RSI_REVERSAL: 1,
+    BOLLINGER_BREAKOUT: 1,
+    MACD_CROSS: 1,
+    VOLUME_MOMENTUM: 1,
+  });
+  assert.equal(ones?.finalSignal, equal?.finalSignal, "all-ones weights must match the default");
+
+  const zero = {
+    EMA_RSI_DIVERGENCE: 0,
+    RSI_REVERSAL: 0,
+    BOLLINGER_BREAKOUT: 0,
+    MACD_CROSS: 0,
+    VOLUME_MOMENTUM: 0,
+  };
+  assert.equal(evaluate("W", "W", candles, zero), null, "a fully zeroed vote has no direction");
+});
+
 test("agreement count never exceeds the number of engines", () => {
   const closes: number[] = [];
   for (let i = 0; i < 70; i++) closes.push(100 + i * 0.2);

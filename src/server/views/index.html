@@ -70,6 +70,21 @@
   .pct { display: block; font-size: 10px; color: var(--dim); margin-top: 1px; }
   .pct.up { color: var(--buy); } .pct.down { color: var(--sell); }
   td.wrap { white-space: nowrap; }
+  nav.tabs { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--line); }
+  .tab {
+    background: transparent; border: 1px solid transparent; border-bottom: none;
+    border-radius: 6px 6px 0 0; color: var(--muted); padding: 8px 16px; margin-bottom: -1px;
+  }
+  .tab:hover:not(:disabled) { color: var(--text); border-color: transparent; }
+  .tab.active { color: var(--text); background: var(--panel); border-color: var(--line); border-bottom: 1px solid var(--panel); }
+  .tabpane { display: none; flex-direction: column; gap: 18px; }
+  .tabpane.active { display: flex; }
+  .headline { font-size: 18px; margin: 4px 0 12px; }
+  .narr p { margin: 0 0 10px; max-width: 900px; }
+  ul.expect { margin: 0; padding-left: 18px; max-width: 900px; }
+  ul.expect li { margin-bottom: 6px; }
+  pre.raw { white-space: pre-wrap; word-break: break-word; max-height: 520px; overflow: auto; font-size: 11px; color: var(--muted); }
+  details summary { cursor: pointer; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -85,75 +100,177 @@
   <span class="dim" id="autoPill">auto-refresh 5s</span>
 </header>
 
+<nav class="tabs">
+  <button class="tab active" data-tab="today">Today</button>
+  <button class="tab" data-tab="live">Live</button>
+  <button class="tab" data-tab="everything">Everything</button>
+</nav>
+
 <main>
   <div id="banner" class="banner info">Loading state...</div>
 
-  <div class="panel">
-    <h2>Scan</h2>
-    <div class="row">
-      <span class="muted" id="scanPhase">idle</span>
-      <span class="dim" id="scanElapsed"></span>
+  <!-- ================= TODAY ================= -->
+  <section id="tab-today" class="tabpane active">
+    <div class="panel">
+      <div class="spread">
+        <h2>What happened / what to expect</h2>
+        <span class="dim" id="todayWhen"></span>
+      </div>
+      <div id="todayHeadline" class="headline">Loading...</div>
+      <div id="todayBody" class="narr"></div>
+      <h2 style="margin-top:16px">What to expect</h2>
+      <ul id="todayExpect" class="expect"></ul>
     </div>
-  </div>
-
-  <div class="panel">
-    <h2>Summary</h2>
-    <div class="stats" id="stats"></div>
-  </div>
-
-  <div class="panel">
-    <div class="spread">
-      <h2>Candidates</h2>
-      <span class="dim" id="candMeta"></span>
-    </div>
-    <div class="scroll">
+    <div class="panel">
+      <h2>Engine scorecard (resolved live trades)</h2>
       <table>
         <thead><tr>
-          <th>Symbol</th><th>Signal</th><th class="num">Agree</th><th class="num">Price</th>
-          <th class="num">Target</th><th class="num">Stop</th><th class="num">Reward/Risk</th>
-          <th class="num">Days</th>
-          <th>Conf</th><th>Bars</th><th>Intraday</th><th>Last bar</th><th>Engines</th>
+          <th>Engine</th><th class="num">Trades</th><th class="num">Wins</th>
+          <th class="num">Win %</th><th class="num">Avg R</th><th class="num">Avg P&amp;L</th>
         </tr></thead>
-        <tbody id="candBody"></tbody>
+        <tbody id="scoreBody"></tbody>
       </table>
-      <div class="eng-legend" id="engLegend"></div>
-      <div class="empty" id="candEmpty">No candidates yet. Run a scan.</div>
+      <div class="empty" id="scoreEmpty">No resolved trades yet. Run <code>npm run backtest</code> for a real sample.</div>
     </div>
-  </div>
+  </section>
 
-  <div class="panel">
-    <div class="spread">
-      <h2>Tracked trades</h2>
-      <span class="dim" id="tradeMeta"></span>
+  <!-- ================= LIVE ================= -->
+  <section id="tab-live" class="tabpane">
+    <div class="panel">
+      <h2>Scan</h2>
+      <div class="row">
+        <span class="muted" id="scanPhase">idle</span>
+        <span class="dim" id="scanElapsed"></span>
+      </div>
     </div>
-    <div class="scroll">
+
+    <div class="panel">
+      <h2>Summary</h2>
+      <div class="stats" id="stats"></div>
+    </div>
+
+    <div class="panel">
+      <div class="spread">
+        <h2>Candidates</h2>
+        <span class="dim" id="candMeta"></span>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th>Symbol</th><th>Signal</th><th class="num">Agree</th><th class="num">Price</th>
+            <th class="num">Target</th><th class="num">Stop</th><th class="num">Reward/Risk</th>
+            <th class="num">Days</th>
+            <th>Conf</th><th>Bars</th><th>Intraday</th><th>Last bar</th><th>Engines</th>
+          </tr></thead>
+          <tbody id="candBody"></tbody>
+        </table>
+        <div class="eng-legend" id="engLegend"></div>
+        <div class="empty" id="candEmpty">No candidates yet. Run a scan.</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="spread">
+        <h2>Tracked trades</h2>
+        <span class="dim" id="tradeMeta"></span>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th>Symbol</th><th>Dir</th><th class="num">Entry</th><th class="num">Current</th>
+            <th class="num">P&amp;L %</th><th class="num">Target</th><th class="num">Stop</th>
+            <th class="num">Reward/Risk</th>
+            <th class="num">Days</th><th>Status</th><th>Engines</th>
+          </tr></thead>
+          <tbody id="tradeBody"></tbody>
+        </table>
+        <div class="empty" id="tradeEmpty">No tracked trades yet.</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Scan history</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th>Started</th><th>Trigger</th><th>Status</th><th class="num">Scanned</th>
+            <th class="num">Failed</th><th class="num">Candidates</th><th class="num">Trades</th>
+            <th class="num">Duration</th><th>Message</th>
+          </tr></thead>
+          <tbody id="scanBody"></tbody>
+        </table>
+        <div class="empty" id="scanEmpty">No scans recorded.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= EVERYTHING ================= -->
+  <section id="tab-everything" class="tabpane">
+    <div class="panel">
+      <h2>Everything — summary</h2>
+      <div class="stats" id="allStats"></div>
+      <div id="allRegime" class="muted" style="margin-top:12px"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Engine scorecard (resolved live trades)</h2>
       <table>
         <thead><tr>
-          <th>Symbol</th><th>Dir</th><th class="num">Entry</th><th class="num">Current</th>
-          <th class="num">P&amp;L %</th><th class="num">Target</th><th class="num">Stop</th>
-          <th class="num">Reward/Risk</th>
-          <th class="num">Days</th><th>Status</th><th>Engines</th>
+          <th>Engine</th><th class="num">Trades</th><th class="num">Wins</th>
+          <th class="num">Win %</th><th class="num">Avg R</th><th class="num">Avg P&amp;L</th>
         </tr></thead>
-        <tbody id="tradeBody"></tbody>
+        <tbody id="allScoreBody"></tbody>
       </table>
-      <div class="empty" id="tradeEmpty">No tracked trades yet.</div>
     </div>
-  </div>
 
-  <div class="panel">
-    <h2>Scan history</h2>
-    <div class="scroll">
-      <table>
-        <thead><tr>
-          <th>Started</th><th>Trigger</th><th>Status</th><th class="num">Scanned</th>
-          <th class="num">Failed</th><th class="num">Candidates</th><th class="num">Trades</th>
-          <th class="num">Duration</th><th>Message</th>
-        </tr></thead>
-        <tbody id="scanBody"></tbody>
-      </table>
-      <div class="empty" id="scanEmpty">No scans recorded.</div>
+    <div class="panel">
+      <div class="spread"><h2>All candidates</h2><span class="dim" id="allCandMeta"></span></div>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th>Symbol</th><th>Signal</th><th class="num">Agree</th><th class="num">Price</th>
+            <th class="num">Target</th><th class="num">Stop</th><th class="num">Reward/Risk</th>
+            <th class="num">Days</th><th>Conf</th><th>Bars</th><th>Intraday</th><th>Last bar</th><th>Engines</th>
+          </tr></thead>
+          <tbody id="allCandBody"></tbody>
+        </table>
+      </div>
     </div>
-  </div>
+
+    <div class="panel">
+      <h2>All tracked trades</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th>Symbol</th><th>Dir</th><th class="num">Entry</th><th class="num">Current</th>
+            <th class="num">P&amp;L %</th><th class="num">Target</th><th class="num">Stop</th>
+            <th class="num">Reward/Risk</th>
+            <th class="num">Days</th><th>Status</th><th>Engines</th>
+          </tr></thead>
+          <tbody id="allTradeBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>All scans</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th>Started</th><th>Trigger</th><th>Status</th><th class="num">Scanned</th>
+            <th class="num">Failed</th><th class="num">Candidates</th><th class="num">Trades</th>
+            <th class="num">Duration</th><th>Message</th>
+          </tr></thead>
+          <tbody id="allScanBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Raw state</h2>
+      <details><summary>show full /api/state JSON</summary><pre class="raw" id="rawState"></pre></details>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -162,25 +279,16 @@ const fmtPct = (n) => n === null || n === undefined ? "—" : (n > 0 ? "+" : "")
 const fmtNum = (n) => n === null || n === undefined ? "—" : Number(n).toFixed(2);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-/** Percentage move from `base` to `price`, e.g. 110 vs 100 -> +10.00% */
 function movePct(base, price) {
   if (base === null || base === undefined || price === null || price === undefined || !base) return null;
   return ((price - base) / base) * 100;
 }
-
-/**
- * Renders a level (target or stop) with the percentage it sits from the entry
- * price, coloured by whether that move is favourable. A BUY target above entry
- * is upside, a SELL target below entry is upside, so direction decides colour.
- */
 function levelCell(level, base, favourableUp) {
   if (level === null || level === undefined) return "—";
   const pct = movePct(base, level);
   const cls = pct === null ? "" : (favourableUp ? (pct > 0 ? "up" : "down") : (pct < 0 ? "up" : "down"));
   return `${fmtNum(level)}<span class="pct ${cls}">${fmtPct(pct)}</span>`;
 }
-
-/** Reward-to-risk of the target vs the stop, as a plain multiple. */
 function rrCell(entry, target, stop, dir) {
   if (!entry || target === null || stop === null) return "—";
   const reward = Math.abs(target - entry);
@@ -191,16 +299,8 @@ function rrCell(entry, target, stop, dir) {
   return `<span class="pct ${cls}">${r.toFixed(2)}x</span>`;
 }
 
-/**
- * Renders engine slots as dots, split by timeframe.
- * Left group: the 5 daily engines. Right group: the 3 intraday engines.
- * A hollow dot means the engine did not fire; filled means it did, coloured by
- * the direction it voted. Intraday slots are dimmed when a symbol never got
- * the intraday stage, so a 2/5 verdict is not mistaken for 2/8.
- */
 const DAILY_ENGINES = ["EMA_RSI_DIVERGENCE","RSI_REVERSAL","BOLLINGER_BREAKOUT","MACD_CROSS","VOLUME_MOMENTUM"];
 const INTRADAY_ENGINES = ["LIQUIDITY_SWEEP","VOLUME_PROFILE","ANCHORED_VWAP"];
-
 function dotHtml(engine, c, hadIntraday) {
   const hit = (c.signals || []).find((s) => s.engine === engine);
   const cls = !hit ? "dot" : hit.signal === "BUY" ? "dot on-buy" : "dot on-sell";
@@ -208,13 +308,108 @@ function dotHtml(engine, c, hadIntraday) {
   const title = hit ? `${engine}: ${hit.signal} — ${hit.reason}` : `${engine}: no signal`;
   return `<span class="${cls} ${muted}" title="${esc(title)}"></span>`;
 }
-
 function agreement(c) {
   const hadIntraday = c.intradayBarsUsed !== undefined && c.intradayBarsUsed > 0;
   const left = DAILY_ENGINES.map((e) => dotHtml(e, c, true)).join("");
   const right = INTRADAY_ENGINES.map((e) => dotHtml(e, c, hadIntraday)).join("");
   const denom = DAILY_ENGINES.length + (hadIntraday ? INTRADAY_ENGINES.length : 0);
   return `<span class="agree">${left}<span class="dotsep"></span>${right}</span> <span class="dim">${c.agreeCount}/${denom}</span>`;
+}
+
+function candidateRows(cands) {
+  return cands.map((c) => {
+    const cls = c.finalSignal === "BUY" ? "buy" : c.finalSignal === "SELL" ? "sell" : "conflict";
+    const isBuy = c.finalSignal === "BUY";
+    const engines = (c.signals || []).map((s) => `<code class="reason">${s.engine}: ${esc(s.reason)}</code>`).join("");
+    const quiet = Object.entries(c.engineDetail || {})
+      .filter(([k]) => !k.startsWith("_") && !(c.signals || []).some((s) => s.engine === k))
+      .map(([k, v]) => `<code class="reason quiet">${k}: ${esc(v)}</code>`).join("");
+    const intraday = c.intradayBarsUsed
+      ? `${c.intradayBarsUsed} bars / ${c.intradaySessions} sess`
+      : `<span class="dim">daily only</span>`;
+    return `<tr>
+      <td class="wrap"><span class="sym">${esc(c.symbol)}</span><span class="name" title="${esc(c.name)}">${esc(c.name)}</span></td>
+      <td class="${cls}">${c.finalSignal}${c.filtered ? `<span class="pill warn" title="${esc(c.filterReason || "below the reward/risk floor")}">filtered</span>` : ""}</td>
+      <td class="num">${agreement(c)}</td>
+      <td class="num">${fmtNum(c.currentPrice)}</td>
+      <td class="num">${levelCell(c.targetPrice, c.currentPrice, isBuy)}</td>
+      <td class="num">${levelCell(c.stopLoss, c.currentPrice, !isBuy)}</td>
+      <td class="num">${rrCell(c.currentPrice, c.targetPrice, c.stopLoss, c.finalSignal)}</td>
+      <td class="num">${c.durationDays ?? "—"}</td>
+      <td>${c.confidence}</td>
+      <td class="dim">${c.barsUsed}</td>
+      <td class="dim">${intraday}</td>
+      <td class="dim">${c.lastBarDate}</td>
+      <td>${engines}${quiet}</td>
+    </tr>`;
+  }).join("");
+}
+
+function tradeRows(trades) {
+  return trades.map((t) => {
+    const cls = t.direction === "BUY" ? "buy" : "sell";
+    const isBuy = t.direction === "BUY";
+    const pnlCls = t.pnlPct > 0 ? "buy" : t.pnlPct < 0 ? "sell" : "dim";
+    const st = t.status === "open" ? "" : t.status === "target_hit" ? "ok" : "bad";
+    return `<tr>
+      <td class="wrap"><span class="sym">${esc(t.symbol)}</span><span class="name" title="${esc(t.name)}">${esc(t.name)}</span></td>
+      <td class="${cls}">${t.direction}</td>
+      <td class="num">${fmtNum(t.entryPrice)}</td>
+      <td class="num">${fmtNum(t.lastPrice)}</td>
+      <td class="num ${pnlCls}">${fmtPct(t.pnlPct)}</td>
+      <td class="num">${levelCell(t.targetPrice, t.entryPrice, isBuy)}</td>
+      <td class="num">${levelCell(t.stopLoss, t.entryPrice, !isBuy)}</td>
+      <td class="num">${rrCell(t.entryPrice, t.targetPrice, t.stopLoss, t.direction)}</td>
+      <td class="num">${t.daysOpen}/${t.expectedDays}</td>
+      <td><span class="pill ${st}">${t.status}</span></td>
+      <td class="dim">${t.agreeCount}/${t.enginesEvaluated ?? t.totalEngines} ${t.engines.join(", ")}</td>
+    </tr>`;
+  }).join("");
+}
+
+function scanRows(scans) {
+  return scans.map((x) => `<tr>
+    <td class="dim">${x.startedAt}</td><td>${x.trigger}</td>
+    <td><span class="pill ${x.status === "complete" ? "ok" : x.status === "failed" ? "bad" : "warn"}">${x.status}</span></td>
+    <td class="num">${x.symbolsScanned}</td>
+    <td class="num">${x.symbolsFailed}</td>
+    <td class="num">${x.candidateCount}</td>
+    <td class="num">${x.tradesOpened}</td>
+    <td class="num">${x.durationMs === null ? "—" : (x.durationMs / 1000).toFixed(1) + "s"}</td>
+    <td class="dim">${esc(x.message || "")}</td>
+  </tr>`).join("");
+}
+
+function scoreRows(scorecard) {
+  return scorecard.map((e) => {
+    const rCls = e.avgR > 0 ? "buy" : e.avgR < 0 ? "sell" : "dim";
+    const pCls = e.avgPnl > 0 ? "buy" : e.avgPnl < 0 ? "sell" : "dim";
+    return `<tr>
+      <td>${esc(e.engine)}</td>
+      <td class="num">${e.trades}</td>
+      <td class="num">${e.wins}</td>
+      <td class="num">${e.winRate === null ? "—" : e.winRate + "%"}</td>
+      <td class="num ${rCls}">${e.avgR === null ? "—" : (e.avgR > 0 ? "+" : "") + e.avgR.toFixed(3) + "R"}</td>
+      <td class="num ${pCls}">${fmtPct(e.avgPnl)}</td>
+    </tr>`;
+  }).join("");
+}
+
+function statsHtml(sum) {
+  return [
+    ["Open", sum.open], ["Target hits", sum.targetHits], ["Stop hits", sum.stopHits],
+    ["Expired", sum.expired], ["Win rate", sum.winRate === null ? "—" : sum.winRate + "%"],
+    ["Avg P&L", fmtPct(sum.avgPnl)],
+  ].map(([k, v]) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
+}
+
+function renderNarrative(n) {
+  if (!n) return;
+  const when = new Date(n.generatedAt);
+  $("todayWhen").textContent = `generated ${isNaN(when) ? "" : when.toLocaleTimeString()}`;
+  $("todayHeadline").textContent = n.headline || "";
+  $("todayBody").innerHTML = (n.paragraphs || []).map((p) => `<p>${esc(p)}</p>`).join("");
+  $("todayExpect").innerHTML = (n.expectations || []).map((e) => `<li>${esc(e)}</li>`).join("");
 }
 
 async function poll() {
@@ -232,7 +427,6 @@ async function poll() {
   $("clockPill").textContent = `ET ${s.clock.etTime} · ${s.clock.etDate}`;
   $("universePill").textContent = `S&P 500: ${s.universe.count} symbols (gen ${s.universe.generated})`;
 
-  // Banner: scan running, failure, partial coverage, or completion.
   const b = $("banner");
   const p = s.progress;
   const last = s.scans && s.scans[0];
@@ -259,18 +453,24 @@ async function poll() {
   $("scanPhase").textContent = p.running ? p.phase : "idle";
   $("scanElapsed").textContent = p.running ? `${(p.elapsedMs / 1000).toFixed(1)}s elapsed` : "";
 
-  const sum = s.summary;
-  $("stats").innerHTML = [
-    ["Open", sum.open], ["Target hits", sum.targetHits], ["Stop hits", sum.stopHits],
-    ["Expired", sum.expired], ["Win rate", sum.winRate === null ? "—" : sum.winRate + "%"],
-    ["Avg P&L", fmtPct(sum.avgPnl)],
-  ].map(([k, v]) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
+  const sum = s.summary || {};
+  const statsHtmlStr = statsHtml(sum);
+  $("stats").innerHTML = statsHtmlStr;
+  $("allStats").innerHTML = statsHtmlStr;
 
   const cands = (s.candidates && s.candidates.candidates) || [];
   const cf = s.candidates;
-  $("candMeta").innerHTML = cands.length && cf
-    ? `${cands.length} candidates &middot; feed ${cf.feed} &middot; bars as of <b>${cf.lastBarDate || "?"}</b> &middot; market ${cf.marketOpen === null ? "unknown" : cf.marketOpen ? "OPEN (today's bar excluded)" : "closed"}`
+  const regimeText = cf && cf.regime
+    ? `&middot; regime ${cf.regime.riskOn === null ? "n/a" : cf.regime.riskOn ? "risk-on" : "risk-off"} <span class="dim">(SPY 200DMA, breadth ${cf.regime.breadthAbove}/${cf.regime.breadthTotal})</span>`
     : "";
+  const filterText = cf && cf.filters && (cf.filters.regimeGate || cf.filters.minDollarVolume > 0)
+    ? `&middot; <span class="dim">filters: ${cf.filters.regimeGate ? "regime" : ""}${cf.filters.minDollarVolume > 0 ? ` liquidity≥$${(cf.filters.minDollarVolume / 1e6).toFixed(0)}M` : ""}</span>`
+    : "";
+  const candMetaStr = cands.length && cf
+    ? `${cands.length} candidates &middot; feed ${cf.feed} &middot; bars as of <b>${cf.lastBarDate || "?"}</b> &middot; market ${cf.marketOpen === null ? "unknown" : cf.marketOpen ? "OPEN (today's bar excluded)" : "closed"}${regimeText}${filterText}`
+    : "";
+  $("candMeta").innerHTML = candMetaStr;
+  $("allCandMeta").innerHTML = candMetaStr;
   $("engLegend").innerHTML = cf && cf.engineNames ? `
       <span class="grp"><b>Daily (5):</b> EMA/RSI div &middot; RSI rev &middot; Bollinger &middot; MACD &middot; Vol+mom</span>
       <span class="grp"><b>Intraday (3):</b> Liquidity sweep &middot; Volume profile &middot; Anchored VWAP</span>
@@ -278,72 +478,53 @@ async function poll() {
       <span class="grp" style="color:var(--warn)">Order flow excluded: Alpaca equity trades carry no taker side</span>
     ` : "";
   $("candEmpty").style.display = cands.length ? "none" : "";
-  $("candBody").innerHTML = cands.map((c) => {
-    const cls = c.finalSignal === "BUY" ? "buy" : c.finalSignal === "SELL" ? "sell" : "conflict";
-    const isBuy = c.finalSignal === "BUY";
-    const engines = c.signals.map((s) => `<code class="reason">${s.engine}: ${esc(s.reason)}</code>`).join("");
-    // Engines that did not fire still explain themselves, so a 1/8 row is
-    // readable rather than just an absence.
-    const quiet = Object.entries(c.engineDetail || {})
-      .filter(([k]) => !k.startsWith("_") && !(c.signals || []).some((s) => s.engine === k))
-      .map(([k, v]) => `<code class="reason quiet">${k}: ${esc(v)}</code>`)
-      .join("");
-    const intraday = c.intradayBarsUsed
-      ? `${c.intradayBarsUsed} bars / ${c.intradaySessions} sess`
-      : `<span class="dim">daily only</span>`;
-    return `<tr>
-      <td class="wrap"><span class="sym">${esc(c.symbol)}</span><span class="name" title="${esc(c.name)}">${esc(c.name)}</span></td>
-      <td class="${cls}">${c.finalSignal}${c.filtered ? `<span class="pill warn" title="${esc(c.filterReason || "below the reward/risk floor")}">filtered</span>` : ""}</td>
-      <td class="num">${agreement(c)}</td>
-      <td class="num">${fmtNum(c.currentPrice)}</td>
-      <td class="num">${levelCell(c.targetPrice, c.currentPrice, isBuy)}</td>
-      <td class="num">${levelCell(c.stopLoss, c.currentPrice, !isBuy)}</td>
-      <td class="num">${rrCell(c.currentPrice, c.targetPrice, c.stopLoss, c.finalSignal)}</td>
-      <td class="num">${c.durationDays ?? "—"}</td>
-      <td>${c.confidence}</td>
-      <td class="dim">${c.barsUsed}</td>
-      <td class="dim">${intraday}</td>
-      <td class="dim">${c.lastBarDate}</td>
-      <td>${engines}${quiet}</td>
-    </tr>`;
-  }).join("");
+  const candHtml = candidateRows(cands);
+  $("candBody").innerHTML = candHtml;
+  $("allCandBody").innerHTML = candHtml;
 
   const trades = s.trades || [];
-  $("tradeMeta").textContent = trades.length ? `${trades.length} total (${s.summary.open} open)` : "";
+  $("tradeMeta").textContent = trades.length ? `${trades.length} total (${(s.summary || {}).open ?? 0} open)` : "";
   $("tradeEmpty").style.display = trades.length ? "none" : "";
-  $("tradeBody").innerHTML = trades.map((t) => {
-    const cls = t.direction === "BUY" ? "buy" : "sell";
-    const isBuy = t.direction === "BUY";
-    const pnlCls = t.pnlPct > 0 ? "buy" : t.pnlPct < 0 ? "sell" : "dim";
-    const st = t.status === "open" ? "" : t.status === "target_hit" ? "ok" : "bad";
-    return `<tr>
-      <td class="wrap"><span class="sym">${esc(t.symbol)}</span><span class="name" title="${esc(t.name)}">${esc(t.name)}</span></td>
-      <td class="${cls}">${t.direction}</td>
-      <td class="num">${fmtNum(t.entryPrice)}</td>
-      <td class="num">${fmtNum(t.lastPrice)}</td>
-      <td class="num ${pnlCls}">${fmtPct(t.pnlPct)}</td>
-      <td class="num">${levelCell(t.targetPrice, t.entryPrice, isBuy)}</td>
-      <td class="num">${levelCell(t.stopLoss, t.entryPrice, !isBuy)}</td>
-      <td class="num">${rrCell(t.entryPrice, t.targetPrice, t.stopLoss, t.direction)}</td>
-      <td class="num">${t.daysOpen}/${t.expectedDays}</td>
-      <td><span class="pill ${st}">${t.status}</span></td>
-      <td class="dim">${t.agreeCount}/${t.enginesEvaluated ?? t.totalEngines} ${t.engines.join(", ")}</td>
-    </tr>`;
-  }).join("");
+  const tradeHtml = tradeRows(trades);
+  $("tradeBody").innerHTML = tradeHtml;
+  $("allTradeBody").innerHTML = tradeHtml;
 
   const scans = s.scans || [];
   $("scanEmpty").style.display = scans.length ? "none" : "";
-  $("scanBody").innerHTML = scans.map((x) => `<tr>
-    <td class="dim">${x.startedAt}</td><td>${x.trigger}</td>
-    <td><span class="pill ${x.status === "complete" ? "ok" : x.status === "failed" ? "bad" : "warn"}">${x.status}</span></td>
-    <td class="num">${x.symbolsScanned}</td>
-    <td class="num">${x.symbolsFailed}</td>
-    <td class="num">${x.candidateCount}</td>
-    <td class="num">${x.tradesOpened}</td>
-    <td class="num">${x.durationMs === null ? "—" : (x.durationMs / 1000).toFixed(1) + "s"}</td>
-    <td class="dim">${esc(x.message || "")}</td>
-  </tr>`).join("");
+  const scanHtml = scanRows(scans);
+  $("scanBody").innerHTML = scanHtml;
+  $("allScanBody").innerHTML = scanHtml;
+
+  const score = s.scorecard || [];
+  $("scoreEmpty").style.display = score.length ? "none" : "";
+  const scoreHtml = scoreRows(score);
+  $("scoreBody").innerHTML = scoreHtml;
+  $("allScoreBody").innerHTML = scoreHtml;
+
+  renderNarrative(s.narrative);
+
+  if (s.candidates && s.candidates.regime) {
+    const r = s.candidates.regime;
+    $("allRegime").textContent =
+      `Regime: ${r.benchmark} ${fmtNum(r.close)} vs 200-DMA ${fmtNum(r.sma200)} — ` +
+      `${r.riskOn === null ? "unknown" : r.riskOn ? "risk-on" : "risk-off"}; breadth ` +
+      `${r.breadthAbove}/${r.breadthTotal} (${(r.breadthPct || 0).toFixed(0)}%) above their 50-DMA.` +
+      (s.candidates.filters ? ` Filters: regimeGate=${s.candidates.filters.regimeGate}, minDollarVolume=$${s.candidates.filters.minDollarVolume}.` : "");
+  } else {
+    $("allRegime").textContent = "No regime data yet.";
+  }
+
+  $("rawState").textContent = JSON.stringify(s, null, 1);
 }
+
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+    document.querySelectorAll(".tabpane").forEach((t) => t.classList.remove("active"));
+    btn.classList.add("active");
+    $("tab-" + btn.dataset.tab).classList.add("active");
+  };
+});
 
 $("scanBtn").onclick = async () => {
   $("scanBtn").disabled = true;

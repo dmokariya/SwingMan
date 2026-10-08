@@ -27,6 +27,21 @@ export interface Candle {
 
 export type Direction = "BUY" | "SELL";
 
+/**
+ * Exit geometry, in ATR multiples. Defaults are the shipped strategy; the
+ * backtester overrides them to fit targets/stops to the data.
+ */
+export interface LevelParams {
+  /** Target distance from entry, in ATR. */
+  targetAtr: number;
+  /** Minimum stop distance from entry, in ATR (noise buffer). */
+  minRiskAtr: number;
+  /** Reward/risk floor; also the risk ceiling (maxRisk = targetAtr / floor). */
+  minRewardRisk: number;
+}
+
+export const DEFAULT_LEVELS: LevelParams = { targetAtr: 2.5, minRiskAtr: 1, minRewardRisk: 1 };
+
 export interface EngineSignal {
   engine: string;
   signal: Direction;
@@ -585,14 +600,20 @@ export function evaluateIntraday(minuteBars: MinuteBar[]): {
 /**
  * Run all five engines and reduce to a verdict.
  *
- * Majority wins and the agreement count is recorded. An exact tie between BUY
- * and SELL is a CONFLICT: no target, no stop, and explicitly not tradable.
+ * Each engine's vote is weighted (equal by default). The side with the greater
+ * total weight wins; an exact tie between positive weights is a CONFLICT: no
+ * target, no stop, and explicitly not tradable. A weight of 0 removes an
+ * engine's influence without removing its signal from the record, which is what
+ * lets the backtester prune engines that do not pay.
  */
 export function evaluate(
   symbol: string,
   name: string,
-  candles: Candle[]
+  candles: Candle[],
+  weights?: Record<string, number>,
+  levels?: Partial<LevelParams>
 ): Candidate | null {
+  const lv: LevelParams = { ...DEFAULT_LEVELS, ...levels };
   const ctx = buildContext(candles);
   if (!ctx) return null;
 
@@ -603,12 +624,22 @@ export function evaluate(
   }
   if (signals.length === 0) return null;
 
+  const weightOf = (engine: string): number => weights?.[engine] ?? 1;
   const buy = signals.filter((s) => s.signal === "BUY");
   const sell = signals.filter((s) => s.signal === "SELL");
+  const buyWeight = buy.reduce((sum, s) => sum + weightOf(s.engine), 0);
+  const sellWeight = sell.reduce((sum, s) => sum + weightOf(s.engine), 0);
   const price = ctx.last.close;
 
-  const isConflict = buy.length === sell.length && buy.length > 0;
-  const winner = isConflict ? null : buy.length > sell.length ? "BUY" : "SELL";
+  // Every firing engine weighted to zero carries no direction at all.
+  if (weights && buyWeight === 0 && sellWeight === 0) return null;
+
+  const isConflict = buyWeight === sellWeight && buyWeight > 0;
+  const winner: Direction | null = isConflict
+    ? null
+    : buyWeight > sellWeight
+      ? "BUY"
+      : "SELL";
   const backing = winner === "BUY" ? buy : winner === "SELL" ? sell : [];
 
   let targetPrice: number | null = null;
@@ -620,7 +651,7 @@ export function evaluate(
     // so a dead-flat name still gets a tradable range, and a 10% ceiling so a
     // single bad or split-distorted bar cannot manufacture an absurd target.
     const unit = Math.min(Math.max(ctx.atr, price * 0.005), price * 0.1);
-    const targetDist = 2.5 * unit;
+    const targetDist = lv.targetAtr * unit;
 
     // The stop sits just beyond the immediate structure plus a volatility
     // buffer. Using the recent (short) swing rather than a 20-bar extreme is
@@ -631,10 +662,10 @@ export function evaluate(
         ? price - (ctx.recentLow - buffer)
         : ctx.recentHigh + buffer - price;
 
-    // Never risk less than one volatility step (noise would stop it out) nor
+    // Never risk less than the volatility step (noise would stop it out) nor
     // more than the target (which would push reward/risk below the floor).
-    const minRisk = unit;
-    const maxRisk = targetDist / MIN_REWARD_RISK;
+    const minRisk = lv.minRiskAtr * unit;
+    const maxRisk = targetDist / lv.minRewardRisk;
     const stopDist = Math.min(Math.max(structuralDist, minRisk), maxRisk);
 
     targetPrice = winner === "BUY" ? price + targetDist : price - targetDist;
@@ -647,7 +678,7 @@ export function evaluate(
   const rawRewardRisk = rewardRiskRatio(price, targetPrice, stopLoss);
   const rewardRisk = rawRewardRisk === null ? null : round2(rawRewardRisk);
   // Compare the rounded figure so the decision matches the number the UI shows.
-  const filtered = !isConflict && rewardRisk !== null && rewardRisk < MIN_REWARD_RISK;
+  const filtered = !isConflict && rewardRisk !== null && rewardRisk < lv.minRewardRisk;
 
   return {
     symbol,
@@ -664,7 +695,7 @@ export function evaluate(
     rewardRisk,
     filtered,
     filterReason: filtered
-      ? `reward/risk ${(rewardRisk as number).toFixed(2)}x is below the ${MIN_REWARD_RISK.toFixed(2)}x floor`
+      ? `reward/risk ${(rewardRisk as number).toFixed(2)}x is below the ${lv.minRewardRisk.toFixed(2)}x floor`
       : null,
     confidence: isConflict ? "low" : gradeFor(backing.length),
     lastBarDate: ctx.last.date,
