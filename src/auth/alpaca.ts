@@ -374,8 +374,25 @@ export function midpoint(
   bp: number | undefined,
   last?: number
 ): number | undefined {
-  if (ap !== undefined && bp !== undefined) return (ap + bp) / 2;
-  return ap ?? bp ?? last;
+  // A zero or negative side is missing, not a real price. Treating ap=0 as
+  // valid would halve the mark and invent a loss.
+  const validAp = ap !== undefined && ap > 0 ? ap : undefined;
+  const validBp = bp !== undefined && bp > 0 ? bp : undefined;
+  if (validAp !== undefined && validBp !== undefined) return (validAp + validBp) / 2;
+  return validAp ?? validBp ?? last;
+}
+
+/**
+ * Bid/ask spread as a percentage of the midpoint.
+ *
+ * Uses the absolute difference: a crossed or inverted quote (bid above ask) is
+ * pathological, not a negative spread, and must not slip past the rejection
+ * threshold. Returns 0 when a side is missing, matching the previous behaviour
+ * for one-sided quotes.
+ */
+export function spreadPercent(ap: number | undefined, bp: number | undefined): number {
+  if (ap === undefined || bp === undefined || ap <= 0 || bp <= 0) return 0;
+  return (Math.abs(ap - bp) / ((ap + bp) / 2)) * 100;
 }
 
 /**
@@ -404,8 +421,7 @@ export async function fetchLatestQuotes(
       const last = typeof q.p === "number" ? q.p : undefined;
       const price = midpoint(ap, bp, last);
       if (typeof price === "number" && price > 0) {
-        const spreadPct = ap !== undefined && bp !== undefined && ap > 0 ? ((ap - bp) / ap) * 100 : 0;
-        out.set(sym, { price, ts: q.t, spreadPct });
+        out.set(sym, { price, ts: q.t, spreadPct: spreadPercent(ap, bp) });
       }
     }
   }

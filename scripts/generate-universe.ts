@@ -108,7 +108,10 @@ async function main() {
       rejected.push(`${row.Symbol} -> ${symbol} (not active/tradable)`);
       continue;
     }
-    mapped.push({ symbol, name: row.Security, sector: row["GICS Sector"] });
+    // The upstream CSV occasionally carries a trailing pipe in the Security
+    // field (e.g. "ResMed|"). Strip it rather than propagating noise into the UI.
+    const name = row.Security.replace(/\|+\s*$/, "").trim();
+    mapped.push({ symbol, name, sector: row["GICS Sector"].trim() });
   }
 
   const unique = new Set(mapped.map((m) => m.symbol));

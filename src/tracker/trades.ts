@@ -23,6 +23,17 @@ import { utcToEtDate } from "../engine/calendar.js";
 
 export type TradeStatus = "open" | "target_hit" | "stop_hit" | "expired";
 
+/**
+ * How the entry price was established.
+ *
+ * `signal_close` is provisional: the signal was computed from a completed
+ * close, so that close is not an executable fill. It is replaced with the next
+ * session's open as soon as that bar is available. `legacy` marks trades
+ * written before this distinction existed; they are never retroactively
+ * re-priced.
+ */
+export type EntryBasis = "signal_close" | "next_open" | "legacy";
+
 export interface TrackedTrade {
   id: string;
   symbol: string;
@@ -41,7 +52,10 @@ export interface TrackedTrade {
   engines: string[];
   openedAt: string;
   /** ET date of the session that produced the signal. */
+  signalDate: string;
+  /** ET date the position was actually entered (next open once filled). */
   entryDate: string;
+  entryBasis: EntryBasis;
   lastPrice: number;
   lastPricedAt: string | null;
   /** Spread of the quote last used to mark this trade, as a percentage. */
@@ -58,7 +72,18 @@ export interface TrackedTrade {
 }
 
 const TRADES_FILE = "trades.json";
+const TRADES_ARCHIVE_FILE = "trades-archive.json";
 const SCANS_FILE = "scans.json";
+
+/**
+ * Resolved trades kept in the hot ledger. Older rows move to
+ * trades-archive.json so trades.json stays small, while summary and the
+ * engine scorecard still read the full lifetime record.
+ */
+const MAX_RETAINED_RESOLVED = Math.max(
+  100,
+  Number(process.env.SWINGMAN_MAX_TRADES || 5000) || 5000
+);
 
 /**
  * Widest bid/ask spread we will mark a trade against. Beyond this the
@@ -123,11 +148,27 @@ export function sessionsBetween(from: string, to: string): number {
   return sessions;
 }
 
-let trades: TrackedTrade[] = readJson<TrackedTrade[]>(TRADES_FILE, []);
+function normalizeTrade(t: TrackedTrade): TrackedTrade {
+  const legacy = t as TrackedTrade & { signalDate?: string; entryBasis?: EntryBasis };
+  return {
+    ...t,
+    signalDate: legacy.signalDate ?? t.entryDate,
+    entryBasis: legacy.entryBasis ?? "legacy",
+  };
+}
+
+let trades: TrackedTrade[] = readJson<TrackedTrade[]>(TRADES_FILE, []).map(normalizeTrade);
+let archivedTrades: TrackedTrade[] = readJson<TrackedTrade[]>(TRADES_ARCHIVE_FILE, []).map(
+  normalizeTrade
+);
 let scans: ScanRecord[] = readJson<ScanRecord[]>(SCANS_FILE, []);
 
 export function getTrades(): TrackedTrade[] {
   return trades;
+}
+
+export function getArchivedTradeCount(): number {
+  return archivedTrades.length;
 }
 
 export function getScans(): ScanRecord[] {
@@ -141,6 +182,23 @@ export function getOpenTrades(): TrackedTrade[] {
 /** The dedupe key: one unresolved position per ticker per direction. */
 function findOpen(symbol: string, direction: Direction): TrackedTrade | undefined {
   return trades.find((t) => t.symbol === symbol && t.direction === direction && t.status === "open");
+}
+
+/** Move the oldest resolved rows out of the hot ledger once it grows past the cap. */
+function archiveResolvedTrades(): void {
+  const resolved = trades.filter((t) => t.status !== "open");
+  if (resolved.length <= MAX_RETAINED_RESOLVED) return;
+  const overflow = resolved.length - MAX_RETAINED_RESOLVED;
+  const oldest = resolved
+    .slice()
+    .sort((a, b) => (a.resolvedAt ?? a.openedAt).localeCompare(b.resolvedAt ?? b.openedAt))
+    .slice(0, overflow);
+  const ids = new Set(oldest.map((t) => t.id));
+  archivedTrades = [...archivedTrades, ...oldest];
+  trades = trades.filter((t) => !ids.has(t.id));
+  writeJson(TRADES_ARCHIVE_FILE, archivedTrades);
+  writeJson(TRADES_FILE, trades);
+  console.log(`[tracker] archived ${oldest.length} resolved trade(s)`);
 }
 
 /**
@@ -160,11 +218,13 @@ export function openTradesForCandidates(
   skippedDuplicate: number;
   skippedConflict: number;
   skippedFiltered: number;
+  skippedInvalid: number;
 } {
   const opened: TrackedTrade[] = [];
   let skippedDuplicate = 0;
   let skippedConflict = 0;
   let skippedFiltered = 0;
+  let skippedInvalid = 0;
 
   for (const c of candidates) {
     if (c.finalSignal === "CONFLICT") {
@@ -173,6 +233,12 @@ export function openTradesForCandidates(
     }
     if (c.filtered) {
       skippedFiltered++;
+      continue;
+    }
+    // A non-conflict candidate without levels or a horizon cannot be tracked;
+    // do not let a null slip through a type assertion into the ledger.
+    if (c.targetPrice === null || c.stopLoss === null || c.durationDays === null) {
+      skippedInvalid++;
       continue;
     }
     // A ticker firing on every scan must stay one position, not pile up.
@@ -188,21 +254,27 @@ export function openTradesForCandidates(
       continue;
     }
 
+    // The signal is anchored to the completed bar that produced it, not to
+    // "today": a scan during the session must not treat the prior close as an
+    // executable entry.
+    const signalDate = c.lastBarDate || sessionDate;
     const trade: TrackedTrade = {
       id: `${c.symbol}-${c.finalSignal}-${Date.now().toString(36)}`,
       symbol: c.symbol,
       name: c.name,
       direction: c.finalSignal,
       entryPrice: c.currentPrice,
-      targetPrice: c.targetPrice as number,
-      stopLoss: c.stopLoss as number,
-      expectedDays: c.durationDays as number,
+      targetPrice: c.targetPrice,
+      stopLoss: c.stopLoss,
+      expectedDays: c.durationDays,
       agreeCount: c.agreeCount,
       totalEngines: c.totalEngines,
       enginesEvaluated: c.enginesEvaluated,
       engines: c.signals.filter((s) => s.signal === c.finalSignal).map((s) => s.engine),
       openedAt: new Date().toISOString(),
-      entryDate: sessionDate,
+      signalDate,
+      entryDate: signalDate,
+      entryBasis: "signal_close",
       lastPrice: c.currentPrice,
       lastPricedAt: new Date().toISOString(),
       lastSpreadPct: null,
@@ -211,7 +283,7 @@ export function openTradesForCandidates(
       resolvedAt: null,
       resolvePrice: null,
       daysOpen: 0,
-      lastSessionDate: sessionDate,
+      lastSessionDate: signalDate,
       scanId,
     };
     trades.push(trade);
@@ -219,7 +291,137 @@ export function openTradesForCandidates(
   }
 
   if (opened.length) writeJson(TRADES_FILE, trades);
-  return { opened, skippedDuplicate, skippedConflict, skippedFiltered };
+  return { opened, skippedDuplicate, skippedConflict, skippedFiltered, skippedInvalid };
+}
+
+/** The subset of a daily candle the resolver needs. */
+export interface DailyBar {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+/**
+ * Fill a provisional entry at the next session's open, then walk completed
+ * daily bars for target/stop touches.
+ *
+ * A single quote can miss an intraday excursion entirely: a name that tagged
+ * its target and fell back between scans would otherwise stay open forever.
+ * Bars carry the session high/low, so resolution matches the backtester. When
+ * one bar spans both levels the stop wins, the same pessimistic rule the
+ * backtest uses.
+ */
+export function applyBarsToTrade(
+  trade: TrackedTrade,
+  bars: DailyBar[],
+  sessionDate: string
+): { filled: boolean; resolved: boolean; marked: boolean } {
+  if (trade.status !== "open") return { filled: false, resolved: false, marked: false };
+  if (
+    !Number.isFinite(trade.entryPrice) ||
+    !Number.isFinite(trade.targetPrice) ||
+    !Number.isFinite(trade.stopLoss)
+  ) {
+    return { filled: false, resolved: false, marked: false };
+  }
+
+  const sorted = [...bars].sort((a, b) => a.date.localeCompare(b.date));
+  let filled = false;
+
+  if (trade.entryBasis === "signal_close") {
+    const fill = sorted.find((b) => b.date > trade.signalDate);
+    if (!fill) return { filled: false, resolved: false, marked: false };
+    trade.entryPrice = fill.open;
+    trade.entryDate = fill.date;
+    trade.entryBasis = "next_open";
+    filled = true;
+  }
+
+  // A next-open entry happens at the open, so that session's high/low is
+  // tradeable and must be checked. A legacy entry is the signal close, whose
+  // own bar predates the entry and must not be used.
+  const includeEntryBar = trade.entryBasis === "next_open";
+  const afterEntry = sorted.filter((b) =>
+    includeEntryBar ? b.date >= trade.entryDate : b.date > trade.entryDate
+  );
+  const latest =
+    afterEntry[afterEntry.length - 1] ?? sorted.find((b) => b.date === trade.entryDate);
+  const isBuy = trade.direction === "BUY";
+  let resolved = false;
+
+  for (const bar of afterEntry) {
+    const daysOpen = sessionsBetween(trade.entryDate, bar.date);
+    const hitStop = isBuy ? bar.low <= trade.stopLoss : bar.high >= trade.stopLoss;
+    const hitTarget = isBuy ? bar.high >= trade.targetPrice : bar.low <= trade.targetPrice;
+
+    if (hitStop || hitTarget) {
+      // Stop first when both levels are inside the bar: no intrabar path is
+      // knowable, so take the non-flattering read.
+      const resolvePrice = hitStop ? trade.stopLoss : trade.targetPrice;
+      trade.status = hitStop ? "stop_hit" : "target_hit";
+      trade.resolvePrice = resolvePrice;
+      trade.resolvedAt = new Date().toISOString();
+      trade.lastPrice = resolvePrice;
+      trade.lastPricedAt = trade.resolvedAt;
+      trade.lastSessionDate = bar.date;
+      trade.daysOpen = daysOpen;
+      trade.pnlPct = pnlFor(trade.direction, trade.entryPrice, resolvePrice);
+      resolved = true;
+      break;
+    }
+
+    // No touch by the first bar past the horizon: expire there. Checking later
+    // bars would let a trade resolve days after its own hold window ended.
+    if (daysOpen > trade.expectedDays) {
+      trade.status = "expired";
+      trade.resolvePrice = bar.close;
+      trade.resolvedAt = new Date().toISOString();
+      trade.lastPrice = bar.close;
+      trade.lastPricedAt = trade.resolvedAt;
+      trade.lastSessionDate = bar.date;
+      trade.daysOpen = daysOpen;
+      trade.pnlPct = pnlFor(trade.direction, trade.entryPrice, bar.close);
+      resolved = true;
+      break;
+    }
+  }
+
+  if (!resolved && latest) {
+    trade.lastPrice = latest.close;
+    trade.lastPricedAt = `${latest.date}T21:00:00.000Z`;
+    trade.lastSessionDate = latest.date;
+    trade.daysOpen = sessionsBetween(trade.entryDate, latest.date);
+    trade.pnlPct = pnlFor(trade.direction, trade.entryPrice, latest.close);
+  }
+
+  return { filled, resolved, marked: Boolean(latest) };
+}
+
+/**
+ * Apply daily bars to every open trade. Symbols without bars are left alone;
+ * the quote-based pass still marks them.
+ */
+export function applyDailyBarsToTrades(
+  barsBySymbol: Map<string, DailyBar[]>,
+  sessionDate: string
+): { filled: number; resolved: number; marked: number } {
+  let filled = 0;
+  let resolved = 0;
+  let marked = 0;
+  for (const trade of trades) {
+    if (trade.status !== "open") continue;
+    const bars = barsBySymbol.get(trade.symbol);
+    if (!bars?.length) continue;
+    const result = applyBarsToTrade(trade, bars, sessionDate);
+    if (result.filled) filled++;
+    if (result.resolved) resolved++;
+    if (result.marked) marked++;
+  }
+  if (filled || resolved || marked) writeJson(TRADES_FILE, trades);
+  if (resolved) archiveResolvedTrades();
+  return { filled, resolved, marked };
 }
 
 /**
@@ -231,8 +433,7 @@ export function openTradesForCandidates(
  * on stale data.
  */
 export function repriceTrades(
-  prices: Map<string, { price: number; ts: string; spreadPct: number }>,
-  sessionDate: string
+  prices: Map<string, { price: number; ts: string; spreadPct: number }>
 ): { updated: number; resolved: number; unpriced: string[] } {
   let updated = 0;
   let resolved = 0;
@@ -240,6 +441,9 @@ export function repriceTrades(
 
   for (const trade of trades) {
     if (trade.status !== "open") continue;
+    // A provisional entry has no executable fill yet. Let the next-open bar
+    // provide it; a quote must not be used to mark or resolve it first.
+    if (trade.entryBasis === "signal_close") continue;
     const quote = prices.get(trade.symbol);
     if (!quote) {
       unpriced.push(trade.symbol);
@@ -270,8 +474,11 @@ export function repriceTrades(
     const price = quote.price;
     trade.lastPrice = price;
     trade.lastPricedAt = quote.ts;
-    trade.lastSessionDate = sessionDate;
-    trade.daysOpen = sessionsBetween(trade.entryDate, sessionDate);
+    trade.lastSessionDate = quoteDay;
+    // Count sessions to the quote's own date, not to a wall-clock "today".
+    // While the market is open, including the unfinished session would expire
+    // a trade a session early.
+    trade.daysOpen = sessionsBetween(trade.entryDate, quoteDay);
     trade.pnlPct = pnlFor(trade.direction, trade.entryPrice, price);
     updated++;
 
@@ -302,6 +509,7 @@ export function repriceTrades(
   }
 
   if (updated) writeJson(TRADES_FILE, trades);
+  if (resolved) archiveResolvedTrades();
   return { updated, resolved, unpriced };
 }
 
@@ -318,10 +526,11 @@ export interface TrackerSummary {
 }
 
 export function summarize(): TrackerSummary {
+  const all = [...trades, ...archivedTrades];
   const open = trades.filter((t) => t.status === "open");
-  const targetHits = trades.filter((t) => t.status === "target_hit");
-  const stopHits = trades.filter((t) => t.status === "stop_hit");
-  const expired = trades.filter((t) => t.status === "expired");
+  const targetHits = all.filter((t) => t.status === "target_hit");
+  const stopHits = all.filter((t) => t.status === "stop_hit");
+  const expired = all.filter((t) => t.status === "expired");
   const resolved = [...targetHits, ...stopHits, ...expired];
 
   const mean = (xs: number[]) =>
@@ -360,7 +569,7 @@ export interface EngineScore {
  * which is exactly why the backtester exists.
  */
 export function engineScorecard(): EngineScore[] {
-  const resolved = trades.filter((t) => t.status !== "open");
+  const resolved = [...trades, ...archivedTrades].filter((t) => t.status !== "open");
   const groups = new Map<string, TrackedTrade[]>();
   for (const t of resolved) {
     for (const engine of t.engines) {
@@ -428,5 +637,7 @@ export function updateScan(id: string, patch: Partial<ScanRecord>): ScanRecord |
 
 export function resetTrades(): void {
   trades = [];
+  archivedTrades = [];
   writeJson(TRADES_FILE, trades);
+  writeJson(TRADES_ARCHIVE_FILE, archivedTrades);
 }

@@ -5,20 +5,21 @@
     <key>Label</key>
     <string>com.swingman.server</string>
 
+    <!-- Placeholders are filled by scripts/install-launchd.sh. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/homebrew/opt/node@22/bin/node</string>
-        <string>/Users/dinesh/Documents/GitHub/SwingMan/node_modules/.bin/tsx</string>
-        <string>/Users/dinesh/Documents/GitHub/SwingMan/src/index.ts</string>
+        <string>__NODE__</string>
+        <string>__ROOT__/node_modules/.bin/tsx</string>
+        <string>__ROOT__/src/index.ts</string>
     </array>
 
     <key>WorkingDirectory</key>
-    <string>/Users/dinesh/Documents/GitHub/SwingMan</string>
+    <string>__ROOT__</string>
 
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>/opt/homebrew/opt/node@22/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <string>__NODE_DIR__:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
 
     <key>RunAtLoad</key>
@@ -28,9 +29,9 @@
     <true/>
 
     <key>StandardOutPath</key>
-    <string>/Users/dinesh/Documents/GitHub/SwingMan/logs/swingman.log</string>
+    <string>__ROOT__/logs/swingman.log</string>
 
     <key>StandardErrorPath</key>
-    <string>/Users/dinesh/Documents/GitHub/SwingMan/logs/swingman.error.log</string>
+    <string>__ROOT__/logs/swingman.error.log</string>
 </dict>
 </plist>

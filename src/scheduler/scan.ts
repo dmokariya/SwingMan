@@ -36,16 +36,19 @@ import {
 import { computeRegime, regimeVeto } from "../engine/regime.js";
 import { etDate, startDateForSessions, etDateAddDays } from "../engine/calendar.js";
 import {
+  applyDailyBarsToTrades,
   openTradesForCandidates,
   repriceTrades,
   saveScan,
   updateScan,
   reconcileScans,
+  getArchivedTradeCount,
   getScans,
   getTrades,
   setMarketHolidays,
   summarize,
   engineScorecard,
+  type DailyBar,
   type ScanRecord,
 } from "../tracker/trades.js";
 import { buildNarrative } from "../server/narrative.js";
@@ -65,6 +68,8 @@ const INTRADAY_SHORTLIST = 24;
  * window that stays inside one page per symbol.
  */
 const INTRADAY_SESSIONS = 3;
+/** Cap the per-poll trade payload; open positions are always included. */
+const MAX_DASHBOARD_TRADES = 1000;
 
 export interface ScanProgress {
   running: boolean;
@@ -408,6 +413,8 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
       .slice(0, INTRADAY_SHORTLIST);
     let intradayEvaluated = 0;
     let intradayUnavailable = 0;
+    let intradayFetchFailed = false;
+    let intradayFetchError: string | null = null;
 
     if (shortlist.length) {
       progress.phase = `fetching intraday bars for ${shortlist.length} shortlisted symbols`;
@@ -427,8 +434,13 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
           const candidate = bySymbol.get(symbol);
           if (!candidate) continue;
           const minute = toMinuteBars(bars);
+          // Thin intraday history is not usable evidence. Count it separately
+          // instead of merging a vote built on a handful of bars.
+          if (minute.length < 30) {
+            intradayUnavailable++;
+            continue;
+          }
           const { signals, detail } = evaluateIntraday(minute);
-          if (minute.length < 30) intradayUnavailable++;
           intradayEvaluated++;
           const merged = mergeIntraday(candidate, signals, detail, minute);
           bySymbol.set(symbol, merged);
@@ -436,9 +448,11 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
         candidates = [...bySymbol.values()];
       } catch (e) {
         // A failed intraday stage must NOT invalidate the daily result. The
-        // scan still returns 5-engine candidates, and the shortfall is stated.
-        console.warn(`[scan] intraday stage skipped: ${(e as Error).message}`);
-        intradayUnavailable = shortlist.length;
+        // scan still returns 5-engine candidates, and the shortfall is stated
+        // as a fetch failure rather than as "no usable history".
+        intradayFetchFailed = true;
+        intradayFetchError = (e as Error).message;
+        console.warn(`[scan] intraday stage skipped: ${intradayFetchError}`);
       }
     }
 
@@ -450,25 +464,16 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
     // chosen for the shortlist is no longer the final one.
     candidates.sort(sortCandidates);
 
-    const { opened, skippedDuplicate, skippedConflict, skippedFiltered } =
-      openTradesForCandidates(candidates, id, today);
+    const {
+      opened,
+      skippedDuplicate,
+      skippedConflict,
+      skippedFiltered,
+      skippedInvalid,
+    } = openTradesForCandidates(candidates, id, today);
     console.log(
-      `[scan] opened ${opened.length} trades, skipped ${skippedDuplicate} duplicate, ${skippedConflict} conflict, ${skippedFiltered} filtered`
+      `[scan] opened ${opened.length} trades, skipped ${skippedDuplicate} duplicate, ${skippedConflict} conflict, ${skippedFiltered} filtered, ${skippedInvalid} invalid`
     );
-
-    // Re-price open trades against fresh quotes so the tracker stays current.
-    const openSymbols = [...new Set(getTrades().filter((t) => t.status === "open").map((t) => t.symbol))];
-    let repriced = { updated: 0, resolved: 0, unpriced: [] as string[] };
-    if (openSymbols.length) {
-      progress.phase = `re-pricing ${openSymbols.length} open trades`;
-      await syncMarketHolidays();
-      try {
-        const quotes = await fetchLatestQuotes(openSymbols, feed);
-        repriced = repriceTrades(quotes, today);
-      } catch (e) {
-        console.warn(`[scan] reprice skipped: ${(e as Error).message}`);
-      }
-    }
 
     // The newest COMPLETED session actually present in the data. When the
     // market is open this is the prior close, because the in-progress bar is
@@ -482,6 +487,45 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
         null
       ) ?? null;
 
+    // Completed daily bars are authoritative for entries and exits. A quote
+    // only sees the instant it was taken, so a target that traded and pulled
+    // back between scans would otherwise go unresolved.
+    progress.phase = "applying daily bars to open trades";
+    await syncMarketHolidays();
+    const barMap = new Map<string, DailyBar[]>();
+    for (const [symbol, entry] of data) {
+      barMap.set(
+        symbol,
+        entry.candles.map((c) => ({
+          date: c.date,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        }))
+      );
+    }
+    const barUpdates = applyDailyBarsToTrades(barMap, lastBarDate ?? today);
+    if (barUpdates.filled || barUpdates.resolved) {
+      console.log(
+        `[scan] daily bars filled ${barUpdates.filled}, resolved ${barUpdates.resolved} trade(s)`
+      );
+    }
+
+    // Re-price still-open trades against fresh quotes so the tracker stays current.
+    const openSymbols = [
+      ...new Set(getTrades().filter((t) => t.status === "open").map((t) => t.symbol)),
+    ];
+    if (openSymbols.length) {
+      progress.phase = `re-pricing ${openSymbols.length} open trades`;
+      try {
+        const quotes = await fetchLatestQuotes(openSymbols, feed);
+        repriceTrades(quotes);
+      } catch (e) {
+        console.warn(`[scan] reprice skipped: ${(e as Error).message}`);
+      }
+    }
+
     writeJson(CANDIDATES_FILE, {
       scanId: id,
       generatedAt: new Date().toISOString(),
@@ -494,6 +538,8 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
       intradayShortlist: shortlist.length,
       intradayEvaluated,
       intradayUnavailable,
+      intradayFetchFailed,
+      intradayFetchError,
       engineNames: [...DAILY_ENGINE_NAMES, ...INTRADAY_ENGINE_NAMES],
       regime,
       filters: {
@@ -518,13 +564,16 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
     // The message must state how many symbols actually got the full engine
     // set, otherwise the vote looks like a full-coverage 8-engine result when
     // most rows were decided by 5 engines alone.
-    const fullCoverage = intradayEvaluated - intradayUnavailable;
+    const fullCoverage = intradayEvaluated;
+    const missing = Math.max(0, shortlist.length - fullCoverage - intradayUnavailable);
     const coverageNote =
       shortlist.length === 0
         ? ` No daily candidates to extend intraday.`
-        : fullCoverage > 0
-          ? ` ${DAILY_ENGINE_NAMES.length} daily engines on all ${data.size} symbols; intraday engines applied to ${fullCoverage}/${shortlist.length} shortlisted (${intradayUnavailable} lacked intraday history).`
-          : ` INTRADAY INCOMPLETE: none of the ${shortlist.length} shortlisted symbols had usable intraday history; these results use ${DAILY_ENGINE_NAMES.length} engines only.`;
+        : intradayFetchFailed
+          ? ` INTRADAY UNAVAILABLE: the intraday fetch failed (${intradayFetchError ?? "unknown error"}); these results use ${DAILY_ENGINE_NAMES.length} engines only.`
+          : fullCoverage > 0
+            ? ` ${DAILY_ENGINE_NAMES.length} daily engines on all ${data.size} symbols; intraday engines applied to ${fullCoverage}/${shortlist.length} shortlisted (${intradayUnavailable} lacked usable intraday history${missing ? `, ${missing} not returned` : ""}).`
+            : ` INTRADAY INCOMPLETE: none of the ${shortlist.length} shortlisted symbols had usable intraday history; these results use ${DAILY_ENGINE_NAMES.length} engines only.`;
 
     const tradableCount = candidates.length - conflictCount - filteredCount;
     const message =
@@ -547,7 +596,7 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
     });
     console.log(`[scan] ${message}`);
     progress.message = message;
-    return { ...record, status: "complete", durationMs };
+    return { ...record, status: "complete", durationMs, message };
   } catch (e) {
     const message = (e as Error).message;
     const isRateLimit = e instanceof RateLimitError;
@@ -562,7 +611,7 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
       errors: [message],
     });
     progress.message = `Scan failed: ${message}`;
-    return { ...record, status: "failed" };
+    return { ...record, status: "failed", message: progress.message };
   }
 }
 
@@ -581,6 +630,9 @@ export interface CandidatesFile {
   intradayShortlist?: number;
   intradayEvaluated?: number;
   intradayUnavailable?: number;
+  /** True when the intraday fetch itself failed, not merely returned thin data. */
+  intradayFetchFailed?: boolean;
+  intradayFetchError?: string | null;
   /** Candidates marked filtered for reward/risk below MIN_REWARD_RISK. */
   filteredCount?: number;
   engineNames?: string[];
@@ -606,18 +658,72 @@ export function loadCandidates(): CandidatesFile | null {
 export async function refreshPrices(): Promise<{
   updated: number;
   resolved: number;
+  filled: number;
   unpriced: string[];
   feed: string;
 }> {
   const open = getTrades().filter((t) => t.status === "open");
   if (open.length === 0) {
-    return { updated: 0, resolved: 0, unpriced: [], feed: cachedFeed ?? "unknown" };
+    return {
+      updated: 0,
+      resolved: 0,
+      filled: 0,
+      unpriced: [],
+      feed: cachedFeed ?? "unknown",
+    };
   }
   const feed = await resolveFeed();
+  const today = etDate();
   await syncMarketHolidays();
-  const quotes = await fetchLatestQuotes(open.map((t) => t.symbol), feed);
-  const result = repriceTrades(quotes, etDate());
-  return { ...result, feed };
+
+  // Completed bars fill pending next-open entries and catch target/stop touches
+  // that a single latest quote cannot see.
+  let filled = 0;
+  let resolvedFromBars = 0;
+  try {
+    const daily = await fetchDailyBars(
+      [...new Set(open.map((t) => t.symbol))],
+      { feed, days: 30, start: startDateForSessions(30), end: today }
+    );
+    const barMap = new Map<string, DailyBar[]>();
+    let latestCompleted: string | null = null;
+    for (const [symbol, raw] of daily.bars) {
+      const candles = stripIncompleteSession(toCandles(raw), today);
+      barMap.set(
+        symbol,
+        candles.map((c) => ({
+          date: c.date,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        }))
+      );
+      const last = candles[candles.length - 1]?.date ?? null;
+      if (last && (!latestCompleted || last > latestCompleted)) latestCompleted = last;
+    }
+    const barUpdates = applyDailyBarsToTrades(barMap, latestCompleted ?? today);
+    filled = barUpdates.filled;
+    resolvedFromBars = barUpdates.resolved;
+  } catch (e) {
+    console.warn(`[refresh] daily-bar pass skipped: ${(e as Error).message}`);
+  }
+
+  const stillOpen = getTrades().filter((t) => t.status === "open");
+  if (!stillOpen.length) {
+    return { updated: 0, resolved: resolvedFromBars, filled, unpriced: [], feed };
+  }
+  const quotes = await fetchLatestQuotes(
+    [...new Set(stillOpen.map((t) => t.symbol))],
+    feed
+  );
+  const result = repriceTrades(quotes);
+  return {
+    ...result,
+    resolved: result.resolved + resolvedFromBars,
+    filled,
+    feed,
+  };
 }
 
 export function dashboardState() {
@@ -628,6 +734,17 @@ export function dashboardState() {
   const scorecard = engineScorecard();
   const candList = candidates?.candidates ?? [];
   const lastScan = scans[0];
+
+  // Every open position stays visible; resolved history is capped so a long
+  // ledger does not turn each 5s poll into a multi-megabyte response.
+  const openTrades = trades.filter((t) => t.status === "open");
+  const resolvedTrades = trades.filter((t) => t.status !== "open");
+  const displayTrades = [
+    ...openTrades,
+    ...resolvedTrades.slice(
+      -Math.max(0, MAX_DASHBOARD_TRADES - openTrades.length)
+    ),
+  ];
 
   const narrative = buildNarrative({
     nowISO: new Date().toISOString(),
@@ -652,7 +769,7 @@ export function dashboardState() {
     candidates: candList,
     regime: candidates?.regime ?? null,
     summary,
-    trades,
+    trades: displayTrades,
     scorecard,
   });
 
@@ -660,7 +777,9 @@ export function dashboardState() {
     progress: getProgress(),
     feed: getFeedInfo(),
     candidates,
-    trades,
+    trades: displayTrades,
+    tradesTotal: trades.length,
+    archivedTrades: getArchivedTradeCount(),
     scans: scans.slice(0, 10),
     summary,
     scorecard,

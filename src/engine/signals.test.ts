@@ -26,7 +26,7 @@ import {
   type Candle,
 } from "./signals.js";
 import { utcToEtDate } from "./calendar.js";
-import { midpoint } from "../auth/alpaca.js";
+import { midpoint, spreadPercent } from "../auth/alpaca.js";
 import { MAX_ACCEPTABLE_SPREAD_PCT } from "../tracker/trades.js";
 
 /* ---------------- RSI ---------------- */
@@ -470,6 +470,9 @@ test("marking price is the bid/ask midpoint, not the ask", () => {
   assert.equal(midpoint(ap, undefined), ap);
   assert.equal(midpoint(undefined, bp), bp);
   assert.equal(midpoint(undefined, undefined, 10.5), 10.5);
+  // A zero side is missing, not a usable price.
+  assert.equal(midpoint(0, bp), bp);
+  assert.equal(midpoint(0, 0, 10.5), 10.5);
 });
 
 test("a pathological spread is rejected rather than mid-pointed", () => {
@@ -478,11 +481,21 @@ test("a pathological spread is rejected rather than mid-pointed", () => {
   // never happened. A quote that wide must not be used to mark a position.
   const ap = 248.6;
   const bp = 147.51;
-  const spreadPct = ((ap - bp) / ap) * 100;
-  assert.ok(spreadPct > MAX_ACCEPTABLE_SPREAD_PCT, "a 40% spread must be rejected");
+  assert.ok(
+    spreadPercent(ap, bp) > MAX_ACCEPTABLE_SPREAD_PCT,
+    "a 40% spread must be rejected"
+  );
   const mark = midpoint(ap, bp) as number;
   assert.ok(
     Math.abs(mark - 155.38) / 155.38 > 0.2,
     "the midpoint would fabricate a >20% move"
   );
+});
+
+test("a crossed quote is treated as a wide spread, not a negative one", () => {
+  // Bid above ask is pathological. The absolute difference must still trip the
+  // rejection threshold instead of producing a negative spread that passes.
+  const crossed = spreadPercent(110, 90);
+  assert.ok(crossed > MAX_ACCEPTABLE_SPREAD_PCT);
+  assert.equal(spreadPercent(110, 90), spreadPercent(90, 110));
 });

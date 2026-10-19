@@ -7,11 +7,36 @@ import { runScan } from "./scheduler/scan.js";
 import { startScheduler, setScanRunner } from "./scheduler/index.js";
 import { hasCredentials, loadCredentials } from "./auth/alpaca.js";
 import { SP500_COUNT, SP500_GENERATED } from "./engine/sp500.js";
+import { isLoopbackHost } from "./server/security.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const PORT = 8080;
+const requestedPort = Number(process.env.PORT || 8080);
+const PORT =
+  Number.isInteger(requestedPort) && requestedPort >= 0 && requestedPort <= 65535
+    ? requestedPort
+    : 8080;
+const HOST = process.env.HOST || "127.0.0.1";
+const ALLOW_REMOTE = (process.env.SWINGMAN_ALLOW_REMOTE || "false").toLowerCase() === "true";
+
+// The API is unauthenticated. Binding it to a non-loopback interface is an
+// explicit, opt-in decision; a typo in HOST must not silently expose the
+// tracker and scan trigger to the LAN.
+if (!isLoopbackHost(HOST) && !ALLOW_REMOTE) {
+  console.error(
+    `Refusing to bind to ${HOST}: the API is unauthenticated. ` +
+      "Set SWINGMAN_ALLOW_REMOTE=true to override (and put auth in front of it)."
+  );
+  process.exit(1);
+}
 
 const app = express();
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  next();
+});
 app.use(express.json());
 app.use("/api", router);
 app.use(express.static(join(__dirname, "server", "views")));
@@ -20,9 +45,9 @@ app.get("/", (_req, res) => {
   res.sendFile(join(__dirname, "server", "views", "index.html"));
 });
 
-// Loopback by default: the API is unauthenticated, so exposing it on the LAN
-// would let anyone trigger scans and read the tracker.
-const HOST = process.env.HOST || "127.0.0.1";
+if (ALLOW_REMOTE) {
+  console.warn(`[server] remote access enabled on ${HOST}:${PORT}; the API is still unauthenticated`);
+}
 
 const server = app.listen(PORT, HOST, () => {
   const creds = loadCredentials();

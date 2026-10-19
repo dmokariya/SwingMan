@@ -277,7 +277,7 @@
 const $ = (id) => document.getElementById(id);
 const fmtPct = (n) => n === null || n === undefined ? "—" : (n > 0 ? "+" : "") + Number(n).toFixed(2) + "%";
 const fmtNum = (n) => n === null || n === undefined ? "—" : Number(n).toFixed(2);
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 function movePct(base, price) {
   if (base === null || base === undefined || price === null || price === undefined || !base) return null;
@@ -339,7 +339,7 @@ function candidateRows(cands) {
       <td>${c.confidence}</td>
       <td class="dim">${c.barsUsed}</td>
       <td class="dim">${intraday}</td>
-      <td class="dim">${c.lastBarDate}</td>
+      <td class="dim">${esc(c.lastBarDate)}</td>
       <td>${engines}${quiet}</td>
     </tr>`;
   }).join("");
@@ -351,10 +351,13 @@ function tradeRows(trades) {
     const isBuy = t.direction === "BUY";
     const pnlCls = t.pnlPct > 0 ? "buy" : t.pnlPct < 0 ? "sell" : "dim";
     const st = t.status === "open" ? "" : t.status === "target_hit" ? "ok" : "bad";
+    const pending = t.status === "open" && t.entryBasis === "signal_close"
+      ? ` <span class="pill warn" title="The signal close is not an executable fill; this becomes the next session open.">pending open</span>`
+      : "";
     return `<tr>
       <td class="wrap"><span class="sym">${esc(t.symbol)}</span><span class="name" title="${esc(t.name)}">${esc(t.name)}</span></td>
       <td class="${cls}">${t.direction}</td>
-      <td class="num">${fmtNum(t.entryPrice)}</td>
+      <td class="num">${fmtNum(t.entryPrice)}${pending}</td>
       <td class="num">${fmtNum(t.lastPrice)}</td>
       <td class="num ${pnlCls}">${fmtPct(t.pnlPct)}</td>
       <td class="num">${levelCell(t.targetPrice, t.entryPrice, isBuy)}</td>
@@ -369,7 +372,7 @@ function tradeRows(trades) {
 
 function scanRows(scans) {
   return scans.map((x) => `<tr>
-    <td class="dim">${x.startedAt}</td><td>${x.trigger}</td>
+    <td class="dim">${esc(x.startedAt)}</td><td>${esc(x.trigger)}</td>
     <td><span class="pill ${x.status === "complete" ? "ok" : x.status === "failed" ? "bad" : "warn"}">${x.status}</span></td>
     <td class="num">${x.symbolsScanned}</td>
     <td class="num">${x.symbolsFailed}</td>
@@ -467,7 +470,7 @@ async function poll() {
     ? `&middot; <span class="dim">filters: ${cf.filters.regimeGate ? "regime" : ""}${cf.filters.minDollarVolume > 0 ? ` liquidity≥$${(cf.filters.minDollarVolume / 1e6).toFixed(0)}M` : ""}</span>`
     : "";
   const candMetaStr = cands.length && cf
-    ? `${cands.length} candidates &middot; feed ${cf.feed} &middot; bars as of <b>${cf.lastBarDate || "?"}</b> &middot; market ${cf.marketOpen === null ? "unknown" : cf.marketOpen ? "OPEN (today's bar excluded)" : "closed"}${regimeText}${filterText}`
+    ? `${cands.length} candidates &middot; feed ${esc(cf.feed)} &middot; bars as of <b>${esc(cf.lastBarDate || "?")}</b> &middot; market ${cf.marketOpen === null ? "unknown" : cf.marketOpen ? "OPEN (today's bar excluded)" : "closed"}${regimeText}${filterText}`
     : "";
   $("candMeta").innerHTML = candMetaStr;
   $("allCandMeta").innerHTML = candMetaStr;
@@ -483,7 +486,12 @@ async function poll() {
   $("allCandBody").innerHTML = candHtml;
 
   const trades = s.trades || [];
-  $("tradeMeta").textContent = trades.length ? `${trades.length} total (${(s.summary || {}).open ?? 0} open)` : "";
+  const totalTrades = s.tradesTotal ?? trades.length;
+  const archived = s.archivedTrades ? `, ${s.archivedTrades} archived` : "";
+  const shown = trades.length < totalTrades ? `, showing latest ${trades.length}` : "";
+  $("tradeMeta").textContent = totalTrades
+    ? `${totalTrades} tracked (${(s.summary || {}).open ?? 0} open)${shown}${archived}`
+    : "";
   $("tradeEmpty").style.display = trades.length ? "none" : "";
   const tradeHtml = tradeRows(trades);
   $("tradeBody").innerHTML = tradeHtml;

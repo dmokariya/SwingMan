@@ -2,7 +2,8 @@
  * Historical replay of the live signal logic.
  *
  * The point of this module is to give the scan a sample size it can never get
- * from live trading alone (nine resolved trades is not evidence). It deliberately
+ * from live trading alone (the live ledger is still too small to be evidence).
+ * It deliberately
  * calls the SAME `evaluate()` the live scan uses, so a backtest result is a
  * statement about the shipped strategy, not a re-implementation that can drift.
  *

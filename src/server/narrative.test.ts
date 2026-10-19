@@ -80,5 +80,12 @@ test("narrative summarizes the scan, regime and book in plain language", () => {
   assert.ok(n.paragraphs.some((p) => /risk-on/.test(p)), "mentions the regime");
   assert.ok(n.paragraphs.some((p) => /narrow/i.test(p)), "interprets narrow breadth");
   assert.ok(n.paragraphs.some((p) => /win rate of 40%/.test(p)), "reports the record");
-  assert.ok(n.expectations.some((p) => /long side/.test(p)), "states the long-side bias");
+  assert.ok(
+    n.expectations.some((p) => /no durable edge|walk-forward|break-even/.test(p)),
+    "reports the honest backtest conclusion"
+  );
+  assert.ok(
+    !n.expectations.some((p) => /lean long/i.test(p)),
+    "does not turn an unvalidated in-sample result into a directional recommendation"
+  );
 });

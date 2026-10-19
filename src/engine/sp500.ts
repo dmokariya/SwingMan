@@ -5,7 +5,7 @@
 // constituents: https://raw.githubusercontent.com/datasets/s-and-p-500-companies/master/data/constituents.csv
 // validated:     Alpaca GET {trading}/v2/assets?status=active&asset_class=us_equity
 // count:         503 (unique, duplicates: 0)
-// generated:     2026-09-29 by scripts/generate-universe.ts -- do not hand-edit.
+// generated:     2026-10-19 by scripts/generate-universe.ts -- do not hand-edit.
 
 export interface Constituent {
   symbol: string;
@@ -653,11 +653,6 @@ export const SP500: Constituent[] = [
     "symbol": "CPAY",
     "name": "Corpay",
     "sector": "Financials"
-  },
-  {
-    "symbol": "CTVA",
-    "name": "Corteva",
-    "sector": "Materials"
   },
   {
     "symbol": "CSGP",
@@ -1551,7 +1546,7 @@ export const SP500: Constituent[] = [
   },
   {
     "symbol": "MCK",
-    "name": "McKesson Corporation",
+    "name": "McKesson",
     "sector": "Health Care"
   },
   {
@@ -1805,11 +1800,6 @@ export const SP500: Constituent[] = [
     "sector": "Information Technology"
   },
   {
-    "symbol": "PSKY",
-    "name": "Paramount Skydance Corporation",
-    "sector": "Communication Services"
-  },
-  {
     "symbol": "PH",
     "name": "Parker Hannifin",
     "sector": "Industrials"
@@ -1986,7 +1976,7 @@ export const SP500: Constituent[] = [
   },
   {
     "symbol": "RMD",
-    "name": "ResMed|",
+    "name": "ResMed",
     "sector": "Health Care"
   },
   {
@@ -2073,6 +2063,11 @@ export const SP500: Constituent[] = [
     "symbol": "SPG",
     "name": "Simon Property Group",
     "sector": "Real Estate"
+  },
+  {
+    "symbol": "SKYD",
+    "name": "Skydance Corporation",
+    "sector": "Communication Services"
   },
   {
     "symbol": "SWKS",
@@ -2270,6 +2265,11 @@ export const SP500: Constituent[] = [
     "sector": "Financials"
   },
   {
+    "symbol": "TWLO",
+    "name": "Twilio",
+    "sector": "Information Technology"
+  },
+  {
     "symbol": "TYL",
     "name": "Tyler Technologies",
     "sector": "Information Technology"
@@ -2405,6 +2405,11 @@ export const SP500: Constituent[] = [
     "sector": "Materials"
   },
   {
+    "symbol": "VYLR",
+    "name": "Vylor",
+    "sector": "Consumer Staples"
+  },
+  {
     "symbol": "WRB",
     "name": "W. R. Berkley Corporation",
     "sector": "Financials"
@@ -2427,11 +2432,6 @@ export const SP500: Constituent[] = [
   {
     "symbol": "DIS",
     "name": "Walt Disney Company (The)",
-    "sector": "Communication Services"
-  },
-  {
-    "symbol": "WBD",
-    "name": "Warner Bros. Discovery",
     "sector": "Communication Services"
   },
   {
@@ -2532,4 +2532,4 @@ export const SP500: Constituent[] = [
 ];
 
 export const SP500_COUNT = SP500.length;
-export const SP500_GENERATED = "2026-09-29";
+export const SP500_GENERATED = "2026-10-19";

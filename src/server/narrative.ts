@@ -53,7 +53,11 @@ export function buildNarrative(input: NarrativeInput): Narrative {
   if (scan) {
     const tradable = scan.candidateCount - scan.conflictCount - scan.filteredCount;
     const when = scan.generatedAt ? new Date(scan.generatedAt) : null;
-    const ago = when ? Math.round((Date.now() - when.getTime()) / 60000) : null;
+    const now = new Date(input.nowISO).getTime();
+    const ago =
+      when && Number.isFinite(now)
+        ? Math.max(0, Math.round((now - when.getTime()) / 60000))
+        : null;
     headline =
       `${scan.candidateCount} candidates (${tradable} tradable, ` +
       `${scan.filteredCount} filtered, ${scan.conflictCount} conflicts)`;
@@ -132,10 +136,12 @@ export function buildNarrative(input: NarrativeInput): Narrative {
   }
   const best = scorecard.find((s) => s.trades >= 3 && (s.avgR ?? 0) > 0);
   if (best) {
-    expectations.push(`${best.engine} is the only engine with a positive resolved record so far (${best.trades} trades, ${best.winRate}% win).`);
+    expectations.push(
+      `${best.engine} has the strongest resolved record so far (${best.trades} trades, ${best.winRate}% win, ${best.avgR?.toFixed(2)}R).`
+    );
   }
   expectations.push(
-    "Historical replay (3y) says the long side is roughly break-even-to-positive and the short side loses after costs — lean long until the live record says otherwise."
+    "The 3-year replay found no durable edge: aggregate net expectancy was negative, and the long-only lift collapsed under walk-forward validation. Treat the live record as the only evidence about this strategy."
   );
   expectations.push("A fresh scan runs automatically every 4 hours; prices are refreshed on each scan.");
 
