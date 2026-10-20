@@ -22,11 +22,13 @@ function input(partial: Partial<NarrativeInput>): NarrativeInput {
       resolved: 0,
       winRate: null,
       avgPnl: null,
+      avgGrossPnl: null,
       avgWinPnl: null,
       avgLossPnl: null,
     },
     trades: [],
     scorecard: [],
+    performance: null,
     ...partial,
   };
 }
@@ -69,6 +71,7 @@ test("narrative summarizes the scan, regime and book in plain language", () => {
         resolved: 5,
         winRate: 40,
         avgPnl: -1.2,
+        avgGrossPnl: -1.05,
         avgWinPnl: 12,
         avgLossPnl: -4,
       },
@@ -87,5 +90,36 @@ test("narrative summarizes the scan, regime and book in plain language", () => {
   assert.ok(
     !n.expectations.some((p) => /lean long/i.test(p)),
     "does not turn an unvalidated in-sample result into a directional recommendation"
+  );
+});
+
+test("narrative reports closed live performance against SPY", () => {
+  const n = buildNarrative(
+    input({
+      performance: {
+        closedTrades: 20,
+        startingEquity: 100000,
+        endingEquity: 101500,
+        totalReturnPct: 1.5,
+        maxDrawdownPct: 4.2,
+        benchmarkReturnPct: 3.1,
+        excessReturnPct: -1.6,
+        taken: 18,
+        skippedConcurrent: 2,
+        riskPerTradePct: 1,
+        maxConcurrentPositions: 10,
+        from: "2026-01-05",
+        to: "2026-02-05",
+      },
+    })
+  );
+  assert.ok(
+    n.paragraphs.some((p) => /simulated \+1\.50% portfolio return/.test(p)),
+    "reports the simulated live return"
+  );
+  assert.ok(n.paragraphs.some((p) => /SPY \+3\.10%/.test(p)), "reports the benchmark");
+  assert.ok(
+    n.expectations.some((p) => /behind SPY/.test(p)),
+    "warns when the live book trails the index"
   );
 });

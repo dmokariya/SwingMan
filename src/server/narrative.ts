@@ -9,6 +9,7 @@
 import type { Candidate } from "../engine/signals.js";
 import type { MarketRegime } from "../engine/regime.js";
 import type { EngineScore, TrackerSummary, TrackedTrade } from "../tracker/trades.js";
+import type { LivePerformance } from "../tracker/performance.js";
 
 export interface NarrativeInput {
   nowISO: string;
@@ -31,6 +32,7 @@ export interface NarrativeInput {
   summary: TrackerSummary;
   trades: TrackedTrade[];
   scorecard: EngineScore[];
+  performance: LivePerformance | null;
 }
 
 export interface Narrative {
@@ -96,11 +98,13 @@ export function buildNarrative(input: NarrativeInput): Narrative {
   /* ---- the book ---- */
   const open = trades.filter((t) => t.status === "open");
   const openBuys = open.filter((t) => t.direction === "BUY").length;
-  const openPnl = open.length ? open.reduce((s, t) => s + t.pnlPct, 0) / open.length : 0;
+  const openPnl = open.length
+    ? open.reduce((s, t) => s + (t.netPnlPct ?? t.pnlPct), 0) / open.length
+    : 0;
   if (open.length) {
     paragraphs.push(
       `${open.length} positions are open (${openBuys} long, ${open.length - openBuys} short) ` +
-        `with an average unrealised P&L of ${pct(openPnl)}.`
+        `with an average unrealised net P&L of ${pct(openPnl)}.`
     );
   } else {
     paragraphs.push("No trades are currently open.");
@@ -110,11 +114,25 @@ export function buildNarrative(input: NarrativeInput): Narrative {
     paragraphs.push(
       `${summary.resolved} trades have resolved: ${summary.targetHits} targets, ` +
         `${summary.stopHits} stops, ${summary.expired} expired — a win rate of ` +
-        `${summary.winRate ?? 0}% and average P&L of ${pct(summary.avgPnl)}. ` +
+        `${summary.winRate ?? 0}% and average net P&L of ${pct(summary.avgPnl)}. ` +
         `That sample is small; treat it as a hint, not proof.`
     );
   } else {
     paragraphs.push("No trades have resolved yet, so there is nothing to grade the signals against.");
+  }
+
+  if (input.performance) {
+    const p = input.performance;
+    const benchmark =
+      p.benchmarkReturnPct === null
+        ? "SPY comparison unavailable"
+        : `SPY ${pct(p.benchmarkReturnPct)} over ${p.from}..${p.to} (${pct(p.excessReturnPct)})`;
+    paragraphs.push(
+      `Closed live trades (${p.closedTrades}) produced a simulated ${pct(p.totalReturnPct)} ` +
+        `portfolio return, ${benchmark}. This is a ${p.riskPerTradePct}%-risk, ` +
+        `max-${p.maxConcurrentPositions}-position simulation of resolved trades; ` +
+        `open positions are excluded and it is not your actual account.`
+    );
   }
 
   /* ---- expectations ---- */
@@ -141,8 +159,17 @@ export function buildNarrative(input: NarrativeInput): Narrative {
     );
   }
   expectations.push(
-    "The 3-year replay found no durable edge: aggregate net expectancy was negative, and the long-only lift collapsed under walk-forward validation. Treat the live record as the only evidence about this strategy."
+    "The 3-year replay found no durable edge over the index: aggregate net expectancy was negative, and even the long-only walk-forward result trailed SPY. Treat the live record as the only evidence about this strategy."
   );
+  if (
+    input.performance &&
+    input.performance.excessReturnPct !== null &&
+    input.performance.excessReturnPct <= 0
+  ) {
+    expectations.push(
+      "The closed live book is behind SPY over the same window; do not treat the scanner as a substitute for the index."
+    );
+  }
   expectations.push("A fresh scan runs automatically every 4 hours; prices are refreshed on each scan.");
 
   return {

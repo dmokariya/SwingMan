@@ -5,8 +5,17 @@
  * session never seed a signal, and they reuse the same runner as a manual scan
  * so both persist candidates and update the tracker identically.
  */
-const SCAN_INTERVAL_MS = 4 * 60 * 60 * 1000; // every 4 hours
-const FIRST_SCAN_DELAY_MS = 30 * 1000;
+function positiveEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+// Overridable so a paper variant can stagger its scans instead of firing at
+// the same moment as the main service.
+const SCAN_INTERVAL_MS = positiveEnv("SWINGMAN_SCAN_INTERVAL_MS", 4 * 60 * 60 * 1000);
+const FIRST_SCAN_DELAY_MS = positiveEnv("SWINGMAN_FIRST_SCAN_DELAY_MS", 30 * 1000);
 /** One transient failure should not wait four hours for the next attempt. */
 const RETRY_DELAY_MS = 5 * 60 * 1000;
 const MAX_RETRIES = 2;

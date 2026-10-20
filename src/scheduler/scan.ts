@@ -34,6 +34,7 @@ import {
   type Candidate,
 } from "../engine/signals.js";
 import { computeRegime, regimeVeto } from "../engine/regime.js";
+import { filterCandidates, parseDirections } from "../engine/directions.js";
 import { etDate, startDateForSessions, etDateAddDays } from "../engine/calendar.js";
 import {
   applyDailyBarsToTrades,
@@ -43,6 +44,7 @@ import {
   updateScan,
   reconcileScans,
   getArchivedTradeCount,
+  getAllTrades,
   getScans,
   getTrades,
   setMarketHolidays,
@@ -52,6 +54,7 @@ import {
   type ScanRecord,
 } from "../tracker/trades.js";
 import { buildNarrative } from "../server/narrative.js";
+import { computeLivePerformance } from "../tracker/performance.js";
 import { readJson, writeJson } from "../store.js";
 
 const CANDIDATES_FILE = "candidates.json";
@@ -110,6 +113,14 @@ const FEED_CHAIN = ["sip", "iex"];
  */
 const REGIME_GATE = (process.env.SWINGMAN_REGIME_GATE || "false").toLowerCase() === "true";
 const MIN_DOLLAR_VOLUME = Number(process.env.SWINGMAN_MIN_DOLLAR_VOLUME || "0") || 0;
+
+/**
+ * Paper-variant controls. The main service leaves both unset (BUY+SELL, no
+ * variant label); a long-only process sets SWINGMAN_DIRECTIONS=BUY and its own
+ * SWINGMAN_DATA_DIR so the two ledgers never mix.
+ */
+const ALLOWED_DIRECTIONS = parseDirections(process.env.SWINGMAN_DIRECTIONS);
+const VARIANT = (process.env.SWINGMAN_VARIANT || "").trim() || null;
 
 /** Average dollar volume (close x volume) over the last `bars` sessions. */
 function avgDollarVolume(candles: Candle[], bars = 20): number {
@@ -402,6 +413,9 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
     // is whatever order the bar map happened to iterate in, so the intraday
     // stage lands on arbitrary names instead of the strongest signals.
     candidates.sort(sortCandidates);
+    // Apply the direction allow-list before choosing the intraday shortlist so
+    // a long-only variant does not spend requests on names it will not take.
+    candidates = filterCandidates(candidates, ALLOWED_DIRECTIONS);
 
     /* ---- Stage 2: intraday engines on the daily shortlist ---- */
     // Intraday history is only retrievable for roughly the last 7 sessions, so
@@ -455,6 +469,9 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
         console.warn(`[scan] intraday stage skipped: ${intradayFetchError}`);
       }
     }
+
+    // A merge can flip a name; apply the allow-list once more before counts.
+    candidates = filterCandidates(candidates, ALLOWED_DIRECTIONS);
 
     const conflictCount = candidates.filter((c) => c.finalSignal === "CONFLICT").length;
     const filteredCount = candidates.filter(
@@ -533,6 +550,11 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
       marketOpen,
       lastBarDate,
       sessionDate: today,
+      // Persisted so the dashboard can compare closed live trades to SPY
+      // without making a market-data request on every poll.
+      spyBars: spyCandles.map((c) => ({ date: c.date, close: c.close })),
+      variant: VARIANT,
+      directions: [...ALLOWED_DIRECTIONS],
       dailyEngineCount: DAILY_ENGINE_NAMES.length,
       intradayEngineCount: INTRADAY_ENGINE_NAMES.length,
       intradayShortlist: shortlist.length,
@@ -622,6 +644,11 @@ export interface CandidatesFile {
   marketOpen: boolean | null;
   lastBarDate: string | null;
   sessionDate: string;
+  /** Paper-variant label and the directions it was allowed to take. */
+  variant?: string | null;
+  directions?: string[];
+  /** Daily SPY closes over the scan window, for live-vs-benchmark comparison. */
+  spyBars?: { date: string; close: number }[];
   symbolsRequested: number;
   symbolsScanned: number;
   symbolsFailed: number;
@@ -729,11 +756,21 @@ export async function refreshPrices(): Promise<{
 export function dashboardState() {
   const candidates = loadCandidates();
   const trades = getTrades();
+  const allTrades = getAllTrades();
   const scans = getScans();
   const summary = summarize();
   const scorecard = engineScorecard();
   const candList = candidates?.candidates ?? [];
   const lastScan = scans[0];
+  const spyBars: Candle[] = (candidates?.spyBars ?? []).map((b) => ({
+    date: b.date,
+    open: b.close,
+    high: b.close,
+    low: b.close,
+    close: b.close,
+    volume: 0,
+  }));
+  const performance = computeLivePerformance(allTrades, spyBars);
 
   // Every open position stays visible; resolved history is capped so a long
   // ledger does not turn each 5s poll into a multi-megabyte response.
@@ -771,11 +808,14 @@ export function dashboardState() {
     summary,
     trades: displayTrades,
     scorecard,
+    performance,
   });
 
   return {
     progress: getProgress(),
     feed: getFeedInfo(),
+    variant: candidates?.variant ?? VARIANT,
+    directions: candidates?.directions ?? [...ALLOWED_DIRECTIONS],
     candidates,
     trades: displayTrades,
     tradesTotal: trades.length,
@@ -783,6 +823,7 @@ export function dashboardState() {
     scans: scans.slice(0, 10),
     summary,
     scorecard,
+    performance,
     narrative,
   };
 }

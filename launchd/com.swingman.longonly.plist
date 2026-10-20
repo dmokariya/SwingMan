@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.swingman.longonly</string>
+
+    <!-- Placeholders are filled by scripts/install-longonly.sh. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>__NODE__</string>
+        <string>__ROOT__/node_modules/.bin/tsx</string>
+        <string>__ROOT__/src/index.ts</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__ROOT__</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>__NODE_DIR__:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>HOST</key>
+        <string>127.0.0.1</string>
+        <key>PORT</key>
+        <string>8081</string>
+        <key>SWINGMAN_DATA_DIR</key>
+        <string>__ROOT__/data/long-only</string>
+        <key>SWINGMAN_DIRECTIONS</key>
+        <string>BUY</string>
+        <key>SWINGMAN_VARIANT</key>
+        <string>long-only</string>
+        <!-- Stagger from the main service's scan. -->
+        <key>SWINGMAN_FIRST_SCAN_DELAY_MS</key>
+        <string>300000</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>__ROOT__/logs/swingman-longonly.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>__ROOT__/logs/swingman-longonly.error.log</string>
+</dict>
+</plist>

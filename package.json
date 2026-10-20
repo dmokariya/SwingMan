@@ -13,7 +13,8 @@
     "typecheck": "tsc -p tsconfig.check.json",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "backtest": "tsx scripts/backtest.ts",
-    "universe": "tsx scripts/generate-universe.ts"
+    "universe": "tsx scripts/generate-universe.ts",
+    "reset-trades": "node scripts/reset-trades.mjs"
   },
   "engines": {
     "node": ">=22"

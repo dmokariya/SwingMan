@@ -56,6 +56,7 @@ sends no auth of its own.
 | `npm run clean` | Remove `dist/` |
 | `npm run backtest` | Historical replay + performance/attribution report |
 | `npm run universe` | Regenerate the pinned S&P 500 map |
+| `npm run reset-trades -- --yes` | Archive the live ledger and start a clean cohort |
 
 ## Backtest
 
@@ -91,6 +92,11 @@ edge over buy-and-hold**.
   sessions, long-only, net) is **+0.041R** with a 50.1% win rate and profit
   factor **1.11**, while SPY returned **+58.70%** over the test span. The
   long-only lift survives, but it is not an edge over the index.
+- **Fitting exits inside walk-forward helps only marginally** — `--fit-levels`
+  raises out-of-sample expectancy to **+0.061R** (48.3% win, profit factor
+  **1.13**), but it still trails SPY **+57.92%**. The fit usually chooses a
+  wide **5-ATR target, 0.75-ATR stop, 15-session hold**, which is a different
+  strategy from the shipped 2.5-ATR / 1-ATR / 1–10 session geometry.
 - **Excursions explain why** — median MFE is **0.61R** while median MAE is
   **0.67R**: the 2.5-ATR target sits further than most trades ever travel.
   In-sample exit fitting favours a **longer hold (15 sessions)** and a
@@ -101,9 +107,9 @@ edge over buy-and-hold**.
   break-even (−0.003R), and engine pruning lifted its raw variant (+0.020R)
   without validating out-of-sample.
 
-Treat every variant as a hypothesis to be walk-forwarded, not a win. The next
-honest step is fitting exits *inside* the walk-forward (`--fit-levels`) and
-testing whether a longer hold transfers out-of-sample.
+Treat every variant as a hypothesis to be walk-forwarded, not a win. Fitting
+exits inside the walk-forward is now measured (above); the next honest step is
+forward paper trading of the fixed rules, not more in-sample fitting.
 
 ## Scan filters
 
@@ -116,6 +122,33 @@ SWINGMAN_MIN_DOLLAR_VOLUME=20000000 # reject names under this 20-day average tur
 ```
 
 The dashboard always shows the regime read (SPY 200-DMA + breadth) regardless.
+
+## Paper variants
+
+A variant runs the same scan and tracker in a **separate data directory and
+port**, so it never touches the main cohort. The included long-only variant:
+
+```bash
+./scripts/install-longonly.sh
+```
+
+It installs `com.swingman.longonly`, binds `http://127.0.0.1:8081`, stores state
+under `data/long-only/`, sets `SWINGMAN_DIRECTIONS=BUY`, and delays its scans so
+they do not overlap the main service. The main service remains `BUY,SELL` on
+`:8080`.
+
+The building blocks are environment variables:
+
+```
+SWINGMAN_DIRECTIONS=BUY        # BUY, SELL, or BUY,SELL (default)
+SWINGMAN_VARIANT=long-only     # label shown in the dashboard header
+SWINGMAN_DATA_DIR=...          # isolate the variant's ledger
+SWINGMAN_FIRST_SCAN_DELAY_MS=300000
+SWINGMAN_SCAN_INTERVAL_MS=14400000
+```
+
+Compare variants on net expectancy in R, profit factor, drawdown, and excess vs
+SPY — not on win rate alone, and not by changing rules mid-cohort.
 
 ## Dashboard tabs
 
@@ -158,10 +191,12 @@ src/
   engine/signals.ts     Indicators + 5 daily / 3 intraday engines + voting
   engine/intraday.ts    Intraday indicators (AVWAP, volume profile, sweep)
   engine/regime.ts      SPY 200-DMA + breadth market regime
+  engine/directions.ts  BUY/SELL allow-list for paper variants
   engine/backtest.ts    Historical replay, metrics, portfolio, attribution
   engine/calendar.ts    America/New_York session and timezone handling
   engine/*.test.ts
   tracker/trades.ts     Trade ledger, dedupe, resolution, summary
+  tracker/performance.ts Live closed-trade vs SPY simulation
   scheduler/scan.ts     Background scan job
   scheduler/index.ts    Periodic scheduler
   server/app.ts         HTTP API
@@ -172,6 +207,9 @@ scripts/backtest.ts     Backtest CLI
 scripts/generate-universe.ts
 scripts/copy-assets.mjs Copy dashboard into dist/
 scripts/install-launchd.sh
+scripts/install-longonly.sh
+scripts/reset-trades.mjs
+launchd/                main + long-only launch agents
 data/                   candidates.json, trades.json, scans.json (gitignored)
 data/trades-archive.json Older resolved trades, kept for lifetime stats
 .github/workflows/ci.yml  typecheck + tests + build
@@ -198,10 +236,19 @@ These behaviours are deliberate and worth knowing:
   A name that tags its target and falls back between scans still resolves. When
   one bar spans both levels the stop wins, matching the backtester's pessimistic
   assumption.
+- **Live P&L is shown gross and net.** Net P&L deducts `SWINGMAN_COST_BPS`
+  (default 5bps) plus `SWINGMAN_SLIPPAGE_BPS` on each side (default 5bps), the
+  same model the backtest uses. Alpaca is commission-free, but regulatory fees
+  and the spread are real. **Taxes and STT are not modeled**: STT applies to
+  Indian securities, not US equities via Alpaca, and capital-gains tax is
+  personal and after-tax.
+- **The dashboard compares closed live trades to SPY** over the same window,
+  using a 1%-risk / max-10-position simulation. Open positions are excluded.
 - **Resolved trades are archived, not deleted.** Once the hot ledger exceeds
   `SWINGMAN_MAX_TRADES` (default 5000) resolved rows, the oldest move to
   `trades-archive.json`; summary and the engine scorecard still read the full
-  lifetime record.
+  lifetime record. `npm run reset-trades -- --yes` archives the whole ledger to
+  `data/archive/<timestamp>/` for a clean out-of-sample cohort.
 - **The stop sits beyond the recent 5-bar structure, with risk bounded to
   between one ATR and the target.** A 20-bar swing extreme is a poor stop on a
   short after a decline: it pushed risk to 3-16 ATR and reward/risk down to

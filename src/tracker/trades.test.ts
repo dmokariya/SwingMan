@@ -33,6 +33,7 @@ function baseTrade(overrides: Partial<TrackedTrade> = {}): TrackedTrade {
     lastPricedAt: null,
     lastSpreadPct: null,
     pnlPct: 0,
+    netPnlPct: 0,
     status: "open",
     resolvedAt: null,
     resolvePrice: null,
@@ -77,6 +78,7 @@ test("entry fills at the next open and a later bar resolves the target", () => {
   assert.equal(trade.status, "target_hit");
   assert.equal(trade.resolvePrice, 110);
   assert.equal(trade.pnlPct, 8.91);
+  assert.equal(trade.netPnlPct, 8.76);
 });
 
 test("a target touched on the entry bar is resolved", () => {
@@ -100,6 +102,7 @@ test("when one bar spans both levels the stop wins", () => {
   assert.equal(trade.status, "stop_hit");
   assert.equal(trade.resolvePrice, 95);
   assert.equal(trade.pnlPct, -5.94);
+  assert.equal(trade.netPnlPct, -6.09);
 });
 
 test("a trade with no level touch expires after its horizon", () => {
@@ -115,6 +118,7 @@ test("a trade with no level touch expires after its horizon", () => {
   assert.equal(trade.status, "expired");
   assert.equal(trade.resolvePrice, 102);
   assert.equal(trade.pnlPct, 0.99);
+  assert.equal(trade.netPnlPct, 0.84);
 });
 
 test("a touch after the hold window does not resurrect an expired trade", () => {
@@ -146,6 +150,7 @@ test("SELL trades resolve on the downside", () => {
   assert.equal(trade.status, "target_hit");
   assert.equal(trade.resolvePrice, 90);
   assert.equal(trade.pnlPct, 10);
+  assert.equal(trade.netPnlPct, 9.85);
 });
 
 test("legacy trades are not re-entered but still resolve from bars", () => {

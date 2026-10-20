@@ -50,6 +50,8 @@ export interface TrackedTrade {
   /** Engines actually evaluated when the trade opened (5, or 8 with intraday). */
   enginesEvaluated: number;
   engines: string[];
+  /** Signal grade at entry. Absent on trades written before this field existed. */
+  confidence?: Candidate["confidence"];
   openedAt: string;
   /** ET date of the session that produced the signal. */
   signalDate: string;
@@ -60,7 +62,10 @@ export interface TrackedTrade {
   lastPricedAt: string | null;
   /** Spread of the quote last used to mark this trade, as a percentage. */
   lastSpreadPct: number | null;
+  /** Gross P&L before trading costs, in percent. */
   pnlPct: number;
+  /** P&L after commission/regulatory cost and two-sided slippage, in percent. */
+  netPnlPct: number;
   status: TradeStatus;
   resolvedAt: string | null;
   resolvePrice: number | null;
@@ -92,6 +97,25 @@ const MAX_RETAINED_RESOLVED = Math.max(
  */
 export const MAX_ACCEPTABLE_SPREAD_PCT = 5;
 
+function envNumber(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+/**
+ * Costs charged by the live tracker so its P&L is comparable to the backtest.
+ *
+ * Alpaca is commission-free, but regulatory fees pass through and fills cross
+ * the spread. The backtest uses 5bps round-trip + 5bps/side slippage; the live
+ * default matches it. Taxes are deliberately excluded: they are personal,
+ * jurisdiction-specific, and an after-tax concern rather than a trading cost.
+ */
+export const COST_BPS = envNumber("SWINGMAN_COST_BPS", 5);
+export const SLIPPAGE_BPS = envNumber("SWINGMAN_SLIPPAGE_BPS", 5);
+export const ROUND_TRIP_COST_PCT = round2((COST_BPS + 2 * SLIPPAGE_BPS) / 100);
+
 export interface ScanRecord {
   id: string;
   startedAt: string;
@@ -118,6 +142,17 @@ export function pnlFor(direction: Direction, entry: number, now: number): number
   if (entry === 0) return 0;
   const raw = direction === "BUY" ? (now - entry) / entry : (entry - now) / entry;
   return round2(raw * 100);
+}
+
+/** Gross P&L minus the modeled round-trip cost, in percent. */
+export function netPnlFor(direction: Direction, entry: number, now: number): number {
+  if (entry === 0) return 0;
+  const raw = direction === "BUY" ? (now - entry) / entry : (entry - now) / entry;
+  return round2(raw * 100 - ROUND_TRIP_COST_PCT);
+}
+
+function netOf(t: TrackedTrade): number {
+  return t.netPnlPct ?? round2(t.pnlPct - ROUND_TRIP_COST_PCT);
 }
 
 /**
@@ -149,11 +184,20 @@ export function sessionsBetween(from: string, to: string): number {
 }
 
 function normalizeTrade(t: TrackedTrade): TrackedTrade {
-  const legacy = t as TrackedTrade & { signalDate?: string; entryBasis?: EntryBasis };
+  const legacy = t as TrackedTrade & {
+    signalDate?: string;
+    entryBasis?: EntryBasis;
+    netPnlPct?: number;
+    confidence?: Candidate["confidence"];
+  };
   return {
     ...t,
     signalDate: legacy.signalDate ?? t.entryDate,
     entryBasis: legacy.entryBasis ?? "legacy",
+    // Older rows stored only gross P&L. Apply the current cost model so
+    // lifetime statistics do not mix gross and net numbers.
+    netPnlPct: legacy.netPnlPct ?? round2(t.pnlPct - ROUND_TRIP_COST_PCT),
+    confidence: legacy.confidence,
   };
 }
 
@@ -165,6 +209,11 @@ let scans: ScanRecord[] = readJson<ScanRecord[]>(SCANS_FILE, []);
 
 export function getTrades(): TrackedTrade[] {
   return trades;
+}
+
+/** Current plus archived rows, for lifetime statistics and benchmarking. */
+export function getAllTrades(): TrackedTrade[] {
+  return [...trades, ...archivedTrades];
 }
 
 export function getArchivedTradeCount(): number {
@@ -271,6 +320,7 @@ export function openTradesForCandidates(
       totalEngines: c.totalEngines,
       enginesEvaluated: c.enginesEvaluated,
       engines: c.signals.filter((s) => s.signal === c.finalSignal).map((s) => s.engine),
+      confidence: c.confidence,
       openedAt: new Date().toISOString(),
       signalDate,
       entryDate: signalDate,
@@ -279,6 +329,7 @@ export function openTradesForCandidates(
       lastPricedAt: new Date().toISOString(),
       lastSpreadPct: null,
       pnlPct: 0,
+      netPnlPct: round2(-ROUND_TRIP_COST_PCT),
       status: "open",
       resolvedAt: null,
       resolvePrice: null,
@@ -368,6 +419,7 @@ export function applyBarsToTrade(
       trade.lastSessionDate = bar.date;
       trade.daysOpen = daysOpen;
       trade.pnlPct = pnlFor(trade.direction, trade.entryPrice, resolvePrice);
+      trade.netPnlPct = netPnlFor(trade.direction, trade.entryPrice, resolvePrice);
       resolved = true;
       break;
     }
@@ -383,6 +435,7 @@ export function applyBarsToTrade(
       trade.lastSessionDate = bar.date;
       trade.daysOpen = daysOpen;
       trade.pnlPct = pnlFor(trade.direction, trade.entryPrice, bar.close);
+      trade.netPnlPct = netPnlFor(trade.direction, trade.entryPrice, bar.close);
       resolved = true;
       break;
     }
@@ -394,6 +447,7 @@ export function applyBarsToTrade(
     trade.lastSessionDate = latest.date;
     trade.daysOpen = sessionsBetween(trade.entryDate, latest.date);
     trade.pnlPct = pnlFor(trade.direction, trade.entryPrice, latest.close);
+    trade.netPnlPct = netPnlFor(trade.direction, trade.entryPrice, latest.close);
   }
 
   return { filled, resolved, marked: Boolean(latest) };
@@ -480,6 +534,7 @@ export function repriceTrades(
     // a trade a session early.
     trade.daysOpen = sessionsBetween(trade.entryDate, quoteDay);
     trade.pnlPct = pnlFor(trade.direction, trade.entryPrice, price);
+    trade.netPnlPct = netPnlFor(trade.direction, trade.entryPrice, price);
     updated++;
 
     // A signal entered on the current session cannot be judged by that same
@@ -520,7 +575,10 @@ export interface TrackerSummary {
   expired: number;
   resolved: number;
   winRate: number | null;
+  /** Average net P&L after modeled costs. */
   avgPnl: number | null;
+  /** Average gross P&L before modeled costs, for comparison. */
+  avgGrossPnl: number | null;
   avgWinPnl: number | null;
   avgLossPnl: number | null;
 }
@@ -542,14 +600,15 @@ export function summarize(): TrackerSummary {
     stopHits: stopHits.length,
     expired: expired.length,
     resolved: resolved.length,
-    // A win is any resolved trade that ended profitable, which includes an
-    // expired trade that still closed in the money.
+    // A win is any resolved trade that ended profitable after costs, which
+    // includes an expired trade that still closed in the money.
     winRate: resolved.length
-      ? round2((resolved.filter((t) => t.pnlPct > 0).length / resolved.length) * 100)
+      ? round2((resolved.filter((t) => netOf(t) > 0).length / resolved.length) * 100)
       : null,
-    avgPnl: mean(resolved.map((t) => t.pnlPct)),
-    avgWinPnl: mean(resolved.filter((t) => t.pnlPct > 0).map((t) => t.pnlPct)),
-    avgLossPnl: mean(resolved.filter((t) => t.pnlPct <= 0).map((t) => t.pnlPct)),
+    avgPnl: mean(resolved.map(netOf)),
+    avgGrossPnl: mean(resolved.map((t) => t.pnlPct)),
+    avgWinPnl: mean(resolved.filter((t) => netOf(t) > 0).map(netOf)),
+    avgLossPnl: mean(resolved.filter((t) => netOf(t) <= 0).map(netOf)),
   };
 }
 
@@ -581,17 +640,17 @@ export function engineScorecard(): EngineScore[] {
   const mean = (xs: number[]) => (xs.length ? round2(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
   return [...groups.entries()]
     .map(([engine, group]) => {
-      const wins = group.filter((t) => t.pnlPct > 0).length;
+      const wins = group.filter((t) => netOf(t) > 0).length;
       const rMultiples = group.map((t) => {
         const riskPct = t.entryPrice ? (Math.abs(t.entryPrice - t.stopLoss) / t.entryPrice) * 100 : 0;
-        return riskPct > 0 ? t.pnlPct / riskPct : 0;
+        return riskPct > 0 ? netOf(t) / riskPct : 0;
       });
       return {
         engine,
         trades: group.length,
         wins,
         winRate: round2((wins / group.length) * 100),
-        avgPnl: mean(group.map((t) => t.pnlPct)),
+        avgPnl: mean(group.map(netOf)),
         avgR: mean(rMultiples),
       };
     })

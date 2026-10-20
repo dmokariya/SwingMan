@@ -90,6 +90,7 @@
 <body>
 <header>
   <h1>SWINGMAN</h1>
+  <span id="variantPill" class="pill warn" style="display:none"></span>
   <span id="authPill" class="pill">auth: ...</span>
   <span id="feedPill" class="pill">feed: ...</span>
   <span id="clockPill" class="pill">ET: ...</span>
@@ -122,15 +123,20 @@
       <ul id="todayExpect" class="expect"></ul>
     </div>
     <div class="panel">
-      <h2>Engine scorecard (resolved live trades)</h2>
+      <h2>Engine scorecard (resolved live trades, net of costs)</h2>
       <table>
         <thead><tr>
           <th>Engine</th><th class="num">Trades</th><th class="num">Wins</th>
-          <th class="num">Win %</th><th class="num">Avg R</th><th class="num">Avg P&amp;L</th>
+          <th class="num">Win %</th><th class="num">Avg R</th><th class="num">Avg net P&amp;L</th>
         </tr></thead>
         <tbody id="scoreBody"></tbody>
       </table>
       <div class="empty" id="scoreEmpty">No resolved trades yet. Run <code>npm run backtest</code> for a real sample.</div>
+    </div>
+    <div class="panel">
+      <h2>Live vs SPY (closed trades)</h2>
+      <div class="stats" id="livePerf"></div>
+      <div class="dim" id="livePerfNote" style="margin-top:10px"></div>
     </div>
   </section>
 
@@ -178,7 +184,7 @@
         <table>
           <thead><tr>
             <th>Symbol</th><th>Dir</th><th class="num">Entry</th><th class="num">Current</th>
-            <th class="num">P&amp;L %</th><th class="num">Target</th><th class="num">Stop</th>
+            <th class="num">Net P&amp;L</th><th class="num">Gross</th><th class="num">Target</th><th class="num">Stop</th>
             <th class="num">Reward/Risk</th>
             <th class="num">Days</th><th>Status</th><th>Engines</th>
           </tr></thead>
@@ -213,11 +219,11 @@
     </div>
 
     <div class="panel">
-      <h2>Engine scorecard (resolved live trades)</h2>
+      <h2>Engine scorecard (resolved live trades, net of costs)</h2>
       <table>
         <thead><tr>
           <th>Engine</th><th class="num">Trades</th><th class="num">Wins</th>
-          <th class="num">Win %</th><th class="num">Avg R</th><th class="num">Avg P&amp;L</th>
+          <th class="num">Win %</th><th class="num">Avg R</th><th class="num">Avg net P&amp;L</th>
         </tr></thead>
         <tbody id="allScoreBody"></tbody>
       </table>
@@ -243,7 +249,7 @@
         <table>
           <thead><tr>
             <th>Symbol</th><th>Dir</th><th class="num">Entry</th><th class="num">Current</th>
-            <th class="num">P&amp;L %</th><th class="num">Target</th><th class="num">Stop</th>
+            <th class="num">Net P&amp;L</th><th class="num">Gross</th><th class="num">Target</th><th class="num">Stop</th>
             <th class="num">Reward/Risk</th>
             <th class="num">Days</th><th>Status</th><th>Engines</th>
           </tr></thead>
@@ -349,7 +355,8 @@ function tradeRows(trades) {
   return trades.map((t) => {
     const cls = t.direction === "BUY" ? "buy" : "sell";
     const isBuy = t.direction === "BUY";
-    const pnlCls = t.pnlPct > 0 ? "buy" : t.pnlPct < 0 ? "sell" : "dim";
+    const netPnl = t.netPnlPct ?? t.pnlPct;
+    const pnlCls = netPnl > 0 ? "buy" : netPnl < 0 ? "sell" : "dim";
     const st = t.status === "open" ? "" : t.status === "target_hit" ? "ok" : "bad";
     const pending = t.status === "open" && t.entryBasis === "signal_close"
       ? ` <span class="pill warn" title="The signal close is not an executable fill; this becomes the next session open.">pending open</span>`
@@ -359,7 +366,8 @@ function tradeRows(trades) {
       <td class="${cls}">${t.direction}</td>
       <td class="num">${fmtNum(t.entryPrice)}${pending}</td>
       <td class="num">${fmtNum(t.lastPrice)}</td>
-      <td class="num ${pnlCls}">${fmtPct(t.pnlPct)}</td>
+      <td class="num ${pnlCls}">${fmtPct(netPnl)}</td>
+      <td class="num dim">${fmtPct(t.pnlPct)}</td>
       <td class="num">${levelCell(t.targetPrice, t.entryPrice, isBuy)}</td>
       <td class="num">${levelCell(t.stopLoss, t.entryPrice, !isBuy)}</td>
       <td class="num">${rrCell(t.entryPrice, t.targetPrice, t.stopLoss, t.direction)}</td>
@@ -402,7 +410,7 @@ function statsHtml(sum) {
   return [
     ["Open", sum.open], ["Target hits", sum.targetHits], ["Stop hits", sum.stopHits],
     ["Expired", sum.expired], ["Win rate", sum.winRate === null ? "—" : sum.winRate + "%"],
-    ["Avg P&L", fmtPct(sum.avgPnl)],
+    ["Avg net P&L", fmtPct(sum.avgPnl)], ["Avg gross P&L", fmtPct(sum.avgGrossPnl)],
   ].map(([k, v]) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
 }
 
@@ -429,6 +437,15 @@ async function poll() {
   $("feedPill").className = "pill " + (!s.feed.feed ? "" : s.feed.verified ? (s.feed.feed === "sip" ? "ok" : "warn") : "warn");
   $("clockPill").textContent = `ET ${s.clock.etTime} · ${s.clock.etDate}`;
   $("universePill").textContent = `S&P 500: ${s.universe.count} symbols (gen ${s.universe.generated})`;
+
+  const variant = s.variant || (s.candidates && s.candidates.variant);
+  const dirs = (s.directions || (s.candidates && s.candidates.directions) || []).join("/");
+  if (variant) {
+    $("variantPill").style.display = "";
+    $("variantPill").textContent = `${variant}${dirs ? ` · ${dirs} only` : ""}`;
+  } else {
+    $("variantPill").style.display = "none";
+  }
 
   const b = $("banner");
   const p = s.progress;
@@ -508,6 +525,23 @@ async function poll() {
   const scoreHtml = scoreRows(score);
   $("scoreBody").innerHTML = scoreHtml;
   $("allScoreBody").innerHTML = scoreHtml;
+
+  const perf = s.performance;
+  if (perf) {
+    $("livePerf").innerHTML = [
+      ["Closed trades", perf.closedTrades],
+      ["Simulated return", fmtPct(perf.totalReturnPct)],
+      ["SPY", fmtPct(perf.benchmarkReturnPct)],
+      ["Excess", fmtPct(perf.excessReturnPct)],
+      ["Max drawdown", fmtPct(-perf.maxDrawdownPct)],
+      ["Taken", `${perf.taken}/${perf.closedTrades}`],
+    ].map(([k, v]) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
+    $("livePerfNote").textContent =
+      `Simulated ${perf.riskPerTradePct}% risk, max ${perf.maxConcurrentPositions} concurrent, ${perf.from}..${perf.to}. Open positions are excluded; this is not your account.`;
+  } else {
+    $("livePerf").innerHTML = `<div class="empty">No closed trades yet.</div>`;
+    $("livePerfNote").textContent = "The comparison starts once trades resolve.";
+  }
 
   renderNarrative(s.narrative);
 
