@@ -79,6 +79,31 @@ export function isRegularSessionOpen(now: Date = new Date()): boolean {
   return m >= REGULAR_OPEN_MINUTES && m < REGULAR_CLOSE_MINUTES;
 }
 
+export interface SessionClockLike {
+  isOpen: boolean;
+  nextOpen: string;
+}
+
+/**
+ * True once today's daily bar is complete.
+ *
+ * Alpaca's clock is authoritative: while the market is open the bar is still
+ * forming, and before the open the next session is still today. After the
+ * close, the next open moves to a later ET date, so today's bar can be used.
+ * Half-days are handled correctly because the clock's nextOpen moves past
+ * today as soon as the early close happens.
+ */
+export function todayBarIsComplete(
+  clock: SessionClockLike | null,
+  today: string = etDate(),
+  now: Date = new Date()
+): boolean {
+  if (clock) return !clock.isOpen && utcToEtDate(clock.nextOpen) > today;
+  // No clock: fall back to the regular close. A weekend has no bar anyway.
+  if (isWeekend(now)) return true;
+  return etMinutes(now) >= REGULAR_CLOSE_MINUTES;
+}
+
 /** Trading days between two ET dates, inclusive of the start date. */
 export function etDateAddDays(dateStr: string, days: number): string {
   const [y, m, d] = dateStr.split("-").map(Number);

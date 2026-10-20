@@ -84,11 +84,11 @@ Useful flags: `--liquidity=20000000`, `--rs=60`, `--breakeven=1`,
 **What it found (3y, SIP, 100 symbols, $100k):** the strategy has **no durable
 edge over buy-and-hold**.
 
-- **Aggregate is negative** — net expectancy **−0.034R**, portfolio **−0.90%**
-  vs SPY **+66.90%**. The short side is the drag (BUY **+0.038R**, SELL
-  **−0.106R**).
+- **Aggregate is negative** — net expectancy **−0.034R**, profit factor
+  **0.92**, portfolio **−25.29%** vs SPY **+66.83%**. The short side is the drag
+  (BUY **+0.039R**, SELL **−0.107R**).
 - **Long-only is better but still lags** — dropping shorts gives **+0.043R /
-  +46.63%**, still **−20.28%** vs SPY. Walk-forward (train 126 / test 63
+  +45.94%**, still **−20.90%** vs SPY. Walk-forward (train 126 / test 63
   sessions, long-only, net) is **+0.041R** with a 50.1% win rate and profit
   factor **1.11**, while SPY returned **+58.70%** over the test span. The
   long-only lift survives, but it is not an edge over the index.
@@ -106,6 +106,11 @@ edge over buy-and-hold**.
   left the baseline negative (−0.034R), top-3/day ranking was roughly
   break-even (−0.003R), and engine pruning lifted its raw variant (+0.020R)
   without validating out-of-sample.
+
+The portfolio return is path-dependent under the 10-concurrent cap: a different
+universe order or a few early winners can move the equity curve a lot while
+expectancy stays the same. Read **expectancy, profit factor, and excess vs SPY**
+as the stable metrics; treat the compounded return as a noisy illustration.
 
 Treat every variant as a hypothesis to be walk-forwarded, not a win. Fitting
 exits inside the walk-forward is now measured (above); the next honest step is
@@ -221,6 +226,8 @@ These behaviours are deliberate and worth knowing:
 
 - **The in-progress session's bar is excluded** from all indicator math, so
   signals cannot flip intraday. The dashboard states the bar date it used.
+  Once the session has closed, that day's completed bar is included, so the
+  post-close scan refreshes signals and pending entries can fill.
 - **Quotes with a bid/ask spread over 5% are rejected**, not mid-pointed.
   Outside regular hours the book is paper-thin (one real ALLE quote was bid
   147.51 / ask 248.60), and a midpoint of that would fabricate a 27% move.

@@ -101,14 +101,24 @@ export const toCandles = (bars: AlpacaBar[]): Candle[] =>
  * Alpaca stamps daily bars at 04:00Z (ET midnight), so the bar whose ET date
  * equals today's ET date is the one still forming. Working on it would let a
  * signal flip intraday on partial data.
+ *
+ * After the close the same bar is complete and must be kept, otherwise pending
+ * next-open entries cannot fill and signals stay a day stale. Callers pass
+ * `includeToday=true` once the market clock says the session has closed.
  */
 export function stripIncompleteSession(
   candles: Candle[],
-  etDate: string
+  etDate: string,
+  includeToday = false
 ): Candle[] {
-  // Walk back while the last bar is today or newer.
+  // Walk back while the last bar is incomplete: today (unless included) or
+  // any future-dated bar.
   let end = candles.length;
-  while (end > 0 && candles[end - 1].date >= etDate) end--;
+  while (end > 0) {
+    const date = candles[end - 1].date;
+    if (includeToday ? date > etDate : date >= etDate) end--;
+    else break;
+  }
   return candles.slice(0, end);
 }
 

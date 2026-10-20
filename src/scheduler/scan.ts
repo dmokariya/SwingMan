@@ -18,6 +18,7 @@ import {
   loadCredentials,
   hasCredentials,
   type AlpacaBar,
+  type MarketClock,
 } from "../auth/alpaca.js";
 import { SP500, SP500_COUNT } from "../engine/sp500.js";
 import {
@@ -35,7 +36,12 @@ import {
 } from "../engine/signals.js";
 import { computeRegime, regimeVeto } from "../engine/regime.js";
 import { filterCandidates, parseDirections } from "../engine/directions.js";
-import { etDate, startDateForSessions, etDateAddDays } from "../engine/calendar.js";
+import {
+  etDate,
+  startDateForSessions,
+  etDateAddDays,
+  todayBarIsComplete,
+} from "../engine/calendar.js";
 import {
   applyDailyBarsToTrades,
   openTradesForCandidates,
@@ -327,14 +333,19 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
 
     progress.phase = "checking market clock";
     let marketOpen: boolean | null = null;
+    let marketClock: MarketClock | null = null;
     try {
-      const clock = await fetchClock();
-      marketOpen = clock.isOpen;
-      progress.message = `Market ${clock.isOpen ? "OPEN" : "CLOSED"}`;
+      marketClock = await fetchClock();
+      marketOpen = marketClock.isOpen;
+      progress.message = `Market ${marketClock.isOpen ? "OPEN" : "CLOSED"}`;
     } catch (e) {
       progress.message = `Market clock unavailable: ${(e as Error).message}`;
       console.warn(`[scan] clock lookup failed: ${(e as Error).message}`);
     }
+
+    // After the close today's bar is complete and must be kept; before/during
+    // the session it is still forming and is stripped.
+    const includeTodayBar = todayBarIsComplete(marketClock, today);
 
     const feed = await resolveFeed();
     progress.feed = feed;
@@ -363,7 +374,11 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
         start,
         end,
       });
-      spyCandles = stripIncompleteSession(toCandles(spy.bars.get("SPY") ?? []), today);
+      spyCandles = stripIncompleteSession(
+        toCandles(spy.bars.get("SPY") ?? []),
+        today,
+        includeTodayBar
+      );
     } catch (e) {
       console.warn(`[scan] SPY fetch for regime failed: ${(e as Error).message}`);
     }
@@ -371,7 +386,7 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
     const failed: string[] = [];
     const data = new Map<string, SymbolData>();
     for (const [symbol, raw] of bars) {
-      const candles = stripIncompleteSession(toCandles(raw), today);
+      const candles = stripIncompleteSession(toCandles(raw), today, includeTodayBar);
       if (candles.length < 60) {
         failed.push(`${symbol}: only ${candles.length} usable bars`);
         continue;
@@ -703,6 +718,14 @@ export async function refreshPrices(): Promise<{
   const today = etDate();
   await syncMarketHolidays();
 
+  let marketClock: MarketClock | null = null;
+  try {
+    marketClock = await fetchClock();
+  } catch (e) {
+    console.warn(`[refresh] clock lookup failed: ${(e as Error).message}`);
+  }
+  const includeTodayBar = todayBarIsComplete(marketClock, today);
+
   // Completed bars fill pending next-open entries and catch target/stop touches
   // that a single latest quote cannot see.
   let filled = 0;
@@ -715,7 +738,7 @@ export async function refreshPrices(): Promise<{
     const barMap = new Map<string, DailyBar[]>();
     let latestCompleted: string | null = null;
     for (const [symbol, raw] of daily.bars) {
-      const candles = stripIncompleteSession(toCandles(raw), today);
+      const candles = stripIncompleteSession(toCandles(raw), today, includeTodayBar);
       barMap.set(
         symbol,
         candles.map((c) => ({

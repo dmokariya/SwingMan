@@ -214,6 +214,19 @@ test("nothing is stripped when the last bar is a completed prior session", () =>
   assert.equal(stripIncompleteSession(candles, "2026-09-29").length, 2);
 });
 
+test("today's completed bar is kept when includeToday is true", () => {
+  const candles: Candle[] = [
+    { date: "2026-09-28", open: 1, high: 1, low: 1, close: 1, volume: 1 },
+    { date: "2026-09-29", open: 1, high: 1, low: 1, close: 1, volume: 1 },
+    { date: "2026-09-30", open: 1, high: 1, low: 1, close: 1, volume: 1 },
+  ];
+  const kept = stripIncompleteSession(candles, "2026-09-29", true);
+  assert.equal(kept.length, 2);
+  assert.equal(kept[kept.length - 1].date, "2026-09-29");
+  // The default still strips today's bar.
+  assert.equal(stripIncompleteSession(candles, "2026-09-29").length, 1);
+});
+
 /* ---------------- direction-aware P&L ---------------- */
 
 /**
