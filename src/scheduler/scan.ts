@@ -471,7 +471,13 @@ async function executeScan(record: ScanRecord, id: string): Promise<ScanRecord> 
           }
           const { signals, detail } = evaluateIntraday(minute);
           intradayEvaluated++;
-          const merged = mergeIntraday(candidate, signals, detail, minute);
+          const merged = mergeIntraday(
+            candidate,
+            signals,
+            detail,
+            minute,
+            data.get(symbol)?.candles
+          );
           bySymbol.set(symbol, merged);
         }
         candidates = [...bySymbol.values()];

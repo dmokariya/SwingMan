@@ -24,6 +24,7 @@ import {
   INTRADAY_ENGINE_NAMES,
   TOTAL_ENGINE_COUNT,
   type Candidate,
+  type Candle,
 } from "./signals.js";
 
 /** Build a bar with sensible defaults. */
@@ -404,4 +405,96 @@ test("a CONFLICT after merge carries no target, no stop and no duration", () => 
   assert.equal(merged.durationDays, null);
   // The current price stays: it is observed fact, not a projection.
   assert.equal(merged.currentPrice, 100);
+});
+
+test("mergeIntraday re-prices levels when the intraday vote flips the side", () => {
+  // Regression: a daily SELL could be out-voted to BUY by two intraday engines
+  // while keeping the SELL target below entry and stop above it.
+  const candles: Candle[] = Array.from({ length: 80 }, (_, i) => ({
+    date: new Date(Date.UTC(2026, 5, 1 + i)).toISOString().slice(0, 10),
+    open: 100,
+    high: 101,
+    low: 99,
+    close: 100,
+    volume: 1_000_000,
+  }));
+  const base: Candidate = {
+    symbol: "TST",
+    name: "Test",
+    signals: [{ engine: "RSI_REVERSAL", signal: "SELL", reason: "r", strength: 0.6 }],
+    finalSignal: "SELL",
+    agreeCount: 1,
+    totalEngines: 1,
+    enginesEvaluated: 5,
+    currentPrice: 100,
+    targetPrice: 90,
+    stopLoss: 110,
+    durationDays: 7,
+    rewardRisk: 1,
+    filtered: false,
+    filterReason: null,
+    confidence: "low",
+    lastBarDate: "2026-08-19",
+    barsUsed: 80,
+    lastUpdated: "2026-09-28T00:00:00Z",
+  };
+
+  const merged = mergeIntraday(
+    base,
+    [
+      { engine: "VOLUME_PROFILE", signal: "BUY", reason: "p", strength: 0.6 },
+      { engine: "ANCHORED_VWAP", signal: "BUY", reason: "v", strength: 0.55 },
+    ],
+    {},
+    toMinuteBars([bar(100, 1000)]),
+    candles
+  );
+
+  assert.equal(merged.finalSignal, "BUY");
+  assert.ok(merged.targetPrice! > merged.currentPrice, "BUY target must sit above entry");
+  assert.ok(merged.stopLoss! < merged.currentPrice, "BUY stop must sit below entry");
+  assert.equal(merged.targetPrice, 105);
+  assert.equal(merged.stopLoss, 98);
+  assert.equal(merged.rewardRisk, 2.5);
+  assert.equal(merged.filtered, false);
+});
+
+test("mergeIntraday refuses a flip it cannot re-price", () => {
+  const base: Candidate = {
+    symbol: "TST",
+    name: "Test",
+    signals: [{ engine: "RSI_REVERSAL", signal: "SELL", reason: "r", strength: 0.6 }],
+    finalSignal: "SELL",
+    agreeCount: 1,
+    totalEngines: 1,
+    enginesEvaluated: 5,
+    currentPrice: 100,
+    targetPrice: 90,
+    stopLoss: 110,
+    durationDays: 7,
+    rewardRisk: 1,
+    filtered: false,
+    filterReason: null,
+    confidence: "low",
+    lastBarDate: "2026-08-19",
+    barsUsed: 80,
+    lastUpdated: "2026-09-28T00:00:00Z",
+  };
+
+  const merged = mergeIntraday(
+    base,
+    [
+      { engine: "VOLUME_PROFILE", signal: "BUY", reason: "p", strength: 0.6 },
+      { engine: "ANCHORED_VWAP", signal: "BUY", reason: "v", strength: 0.55 },
+    ],
+    {},
+    toMinuteBars([bar(100, 1000)])
+  );
+
+  assert.equal(merged.finalSignal, "BUY");
+  assert.equal(merged.targetPrice, null);
+  assert.equal(merged.stopLoss, null);
+  assert.equal(merged.durationDays, null);
+  assert.equal(merged.filtered, true);
+  assert.match(merged.filterReason!, /no daily bars/);
 });

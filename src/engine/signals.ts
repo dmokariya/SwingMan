@@ -608,6 +608,48 @@ export function evaluateIntraday(minuteBars: MinuteBar[]): {
 }
 
 /**
+ * Price a target, stop and horizon for a direction from daily context.
+ *
+ * Kept separate from `evaluate` so the intraday merge can re-price a candidate
+ * when the wider vote flips its side, using the same daily close and geometry.
+ */
+function levelsFor(
+  ctx: Context,
+  winner: Direction,
+  lv: LevelParams
+): { targetPrice: number | null; stopLoss: number | null; durationDays: number | null } {
+  const price = ctx.last.close;
+
+  // `unit` is the per-share volatility step. ATR drives it, with a 0.5% floor
+  // so a dead-flat name still gets a tradable range, and a 10% ceiling so a
+  // single bad or split-distorted bar cannot manufacture an absurd target.
+  const unit = Math.min(Math.max(ctx.atr, price * 0.005), price * 0.1);
+  const targetDist = lv.targetAtr * unit;
+
+  // The stop sits just beyond the immediate structure plus a volatility
+  // buffer. Using the recent (short) swing rather than a 20-bar extreme is
+  // what keeps a short's risk from ballooning after a decline.
+  const buffer = 0.25 * ctx.atr;
+  const structuralDist =
+    winner === "BUY"
+      ? price - (ctx.recentLow - buffer)
+      : ctx.recentHigh + buffer - price;
+
+  // Never risk less than the volatility step (noise would stop it out) nor
+  // more than the target (which would push reward/risk below the floor).
+  const minRisk = lv.minRiskAtr * unit;
+  const maxRisk = targetDist / lv.minRewardRisk;
+  const stopDist = Math.min(Math.max(structuralDist, minRisk), maxRisk);
+
+  let targetPrice = winner === "BUY" ? price + targetDist : price - targetDist;
+  const stopLoss = winner === "BUY" ? price - stopDist : price + stopDist;
+  // A short's target cannot go below zero.
+  if (winner === "SELL") targetPrice = Math.max(targetPrice, 0.01);
+
+  return { targetPrice, stopLoss, durationDays: ctx.durationDays };
+}
+
+/**
  * Run all five engines and reduce to a verdict.
  *
  * Each engine's vote is weighted (equal by default). The side with the greater
@@ -652,38 +694,10 @@ export function evaluate(
       : "SELL";
   const backing = winner === "BUY" ? buy : winner === "SELL" ? sell : [];
 
-  let targetPrice: number | null = null;
-  let stopLoss: number | null = null;
-  let durationDays: number | null = null;
-
-  if (winner && backing.length > 0) {
-    // `unit` is the per-share volatility step. ATR drives it, with a 0.5% floor
-    // so a dead-flat name still gets a tradable range, and a 10% ceiling so a
-    // single bad or split-distorted bar cannot manufacture an absurd target.
-    const unit = Math.min(Math.max(ctx.atr, price * 0.005), price * 0.1);
-    const targetDist = lv.targetAtr * unit;
-
-    // The stop sits just beyond the immediate structure plus a volatility
-    // buffer. Using the recent (short) swing rather than a 20-bar extreme is
-    // what keeps a short's risk from ballooning after a decline.
-    const buffer = 0.25 * ctx.atr;
-    const structuralDist =
-      winner === "BUY"
-        ? price - (ctx.recentLow - buffer)
-        : ctx.recentHigh + buffer - price;
-
-    // Never risk less than the volatility step (noise would stop it out) nor
-    // more than the target (which would push reward/risk below the floor).
-    const minRisk = lv.minRiskAtr * unit;
-    const maxRisk = targetDist / lv.minRewardRisk;
-    const stopDist = Math.min(Math.max(structuralDist, minRisk), maxRisk);
-
-    targetPrice = winner === "BUY" ? price + targetDist : price - targetDist;
-    stopLoss = winner === "BUY" ? price - stopDist : price + stopDist;
-    // A short's target cannot go below zero.
-    if (winner === "SELL") targetPrice = Math.max(targetPrice, 0.01);
-    durationDays = ctx.durationDays;
-  }
+  const { targetPrice, stopLoss, durationDays } =
+    winner && backing.length > 0
+      ? levelsFor(ctx, winner, lv)
+      : { targetPrice: null, stopLoss: null, durationDays: null };
 
   const rawRewardRisk = rewardRiskRatio(price, targetPrice, stopLoss);
   const rewardRisk = rawRewardRisk === null ? null : round2(rawRewardRisk);
@@ -743,16 +757,22 @@ export function rewardRiskRatio(
 /**
  * Merge an intraday stage onto an existing candidate and re-vote.
  *
- * Targets, stops, duration and price all stay from the daily evaluation, so
- * the intraday stage can only change HOW MANY engines agree and which way the
- * verdict points -- it never re-prices a level. Conflicts found by the merge
- * are marked as such, which is what makes the wider vote meaningful.
+ * The daily levels normally stay put, so the intraday stage can only change
+ * HOW MANY engines agree -- not how the trade is priced. If the wider vote
+ * flips the side, though, the old target and stop were derived for the opposite
+ * direction and would be impossible (a BUY target below entry, say). In that
+ * case the levels are re-priced from the same daily context; without those
+ * bars the candidate is marked filtered rather than traded with bad geometry.
+ * Conflicts found by the merge are marked as such, which is what makes the
+ * wider vote meaningful.
  */
 export function mergeIntraday(
   candidate: Candidate,
   intradaySignals: EngineSignal[],
   detail: Record<string, string>,
-  minuteBars: MinuteBar[]
+  minuteBars: MinuteBar[],
+  candles?: Candle[],
+  levels?: Partial<LevelParams>
 ): Candidate {
   const signals = [...candidate.signals, ...intradaySignals];
   const buy = signals.filter((s) => s.signal === "BUY");
@@ -761,6 +781,42 @@ export function mergeIntraday(
   const isConflict = buy.length === sell.length && buy.length > 0;
   const winner = isConflict ? null : buy.length > sell.length ? "BUY" : "SELL";
   const backing = winner === "BUY" ? buy : winner === "SELL" ? sell : [];
+
+  // A conflict has no direction to price. Otherwise the daily levels are valid
+  // only while the merged verdict points the same way as the daily one.
+  const flipped = !isConflict && winner !== null && winner !== candidate.finalSignal;
+  let targetPrice = isConflict ? null : candidate.targetPrice;
+  let stopLoss = isConflict ? null : candidate.stopLoss;
+  let durationDays = isConflict ? null : candidate.durationDays;
+  let rewardRisk = isConflict ? null : candidate.rewardRisk;
+  let filtered = isConflict ? false : candidate.filtered;
+  let filterReason = isConflict ? null : candidate.filterReason;
+
+  if (flipped && winner) {
+    const ctx = candles ? buildContext(candles) : null;
+    if (ctx) {
+      const lv: LevelParams = { ...DEFAULT_LEVELS, ...levels };
+      const priced = levelsFor(ctx, winner, lv);
+      targetPrice = priced.targetPrice === null ? null : round2(priced.targetPrice);
+      stopLoss = priced.stopLoss === null ? null : round2(priced.stopLoss);
+      durationDays = priced.durationDays;
+      const rawRewardRisk = rewardRiskRatio(ctx.last.close, targetPrice, stopLoss);
+      rewardRisk = rawRewardRisk === null ? null : round2(rawRewardRisk);
+      filtered = rewardRisk !== null && rewardRisk < lv.minRewardRisk;
+      filterReason = filtered
+        ? `reward/risk ${(rewardRisk as number).toFixed(2)}x is below the ${lv.minRewardRisk.toFixed(2)}x floor`
+        : null;
+    } else {
+      // Without the daily bars there is no honest way to price the new side.
+      // Null levels keep it out of the ledger instead of recreating the bug.
+      targetPrice = null;
+      stopLoss = null;
+      durationDays = null;
+      rewardRisk = null;
+      filtered = true;
+      filterReason = "intraday vote flipped direction with no daily bars to re-price levels";
+    }
+  }
 
   return {
     ...candidate,
@@ -773,17 +829,12 @@ export function mergeIntraday(
     enginesEvaluated:
       candidate.enginesEvaluated +
       (minuteBars.length > 0 ? INTRADAY_ENGINE_NAMES.length : 0),
-    // A conflict has no single direction to follow, so it must carry no
-    // target and no stop. Without this the merge would leave the daily
-    // levels attached to a now-ambiguous verdict.
-    targetPrice: isConflict ? null : candidate.targetPrice,
-    stopLoss: isConflict ? null : candidate.stopLoss,
-    durationDays: isConflict ? null : candidate.durationDays,
-    // Levels do not move in the merge, so the daily reward/risk screen still
-    // holds. A conflict overrides it: there is no direction left to filter.
-    rewardRisk: isConflict ? null : candidate.rewardRisk,
-    filtered: isConflict ? false : candidate.filtered,
-    filterReason: isConflict ? null : candidate.filterReason,
+    targetPrice,
+    stopLoss,
+    durationDays,
+    rewardRisk,
+    filtered,
+    filterReason,
     confidence: isConflict ? "low" : gradeFor(backing.length),
     intradayBarsUsed: minuteBars.length,
     intradaySessions: new Set(minuteBars.map((b) => b.session)).size,
