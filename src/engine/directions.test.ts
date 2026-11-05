@@ -26,11 +26,11 @@ function candidate(symbol: string, finalSignal: Candidate["finalSignal"]): Candi
   };
 }
 
-test("direction parsing defaults to both sides and ignores junk", () => {
-  assert.deepEqual([...parseDirections(undefined)].sort(), ["BUY", "SELL"]);
+test("direction parsing defaults to long-only and ignores junk", () => {
+  assert.deepEqual([...parseDirections(undefined)], ["BUY"]);
   assert.deepEqual([...parseDirections("buy")], ["BUY"]);
   assert.deepEqual([...parseDirections(" SELL , BUY , nope")].sort(), ["BUY", "SELL"]);
-  assert.deepEqual([...parseDirections("nope")].sort(), ["BUY", "SELL"]);
+  assert.deepEqual([...parseDirections("nope")], ["BUY"]);
 });
 
 test("a long-only filter keeps BUY and CONFLICT but drops SELL", () => {
@@ -44,5 +44,5 @@ test("a long-only filter keeps BUY and CONFLICT but drops SELL", () => {
 
 test("both directions are a no-op", () => {
   const all = [candidate("A", "BUY"), candidate("B", "SELL")];
-  assert.equal(filterCandidates(all, parseDirections(undefined)).length, 2);
+  assert.equal(filterCandidates(all, parseDirections("BUY,SELL")).length, 2);
 });

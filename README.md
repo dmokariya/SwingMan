@@ -56,7 +56,29 @@ sends no auth of its own.
 | `npm run clean` | Remove `dist/` |
 | `npm run backtest` | Historical replay + performance/attribution report |
 | `npm run universe` | Regenerate the pinned S&P 500 map |
-| `npm run reset-trades -- --yes` | Archive the live ledger and start a clean cohort |
+| `npm run backup` | Snapshot the ledger to `~/Documents/TradingBackups/SwingMan/` |
+| `npm run restore -- --force` | Restore the newest snapshot (stop the service first) |
+| `npm run reset-trades -- --yes` | Archive the live ledger under `~/Documents/TradingBackups/SwingMan/resets/` and start a clean cohort |
+
+## Backups
+
+Runtime state lives in `data/` and is gitignored, so it needs its own backup.
+`npm run backup` writes a timestamped zip to
+`~/Documents/TradingBackups/SwingMan/` containing the ledger plus a
+`manifest.json` with a SHA-256 per file. `.env`, logs, build output and the old
+in-repo `data/archive/` folder are excluded.
+
+Override the destination with `SWINGMAN_BACKUP_DIR` (or `--out`) and the
+retention count with `SWINGMAN_BACKUP_KEEP` (default 30, newest kept).
+
+```bash
+npm run backup
+npm run restore -- --snapshot swingman-backup-2026-11-05-061953 --force
+```
+
+Omit `--snapshot` to restore the newest backup. The live `data/` directory is
+preserved as `data.pre-restore-<timestamp>` before the snapshot is copied in.
+Stop the service (and the long-only variant) before restoring.
 
 ## Backtest
 
@@ -139,13 +161,14 @@ port**, so it never touches the main cohort. The included long-only variant:
 
 It installs `com.swingman.longonly`, binds `http://127.0.0.1:8081`, stores state
 under `data/long-only/`, sets `SWINGMAN_DIRECTIONS=BUY`, and delays its scans so
-they do not overlap the main service. The main service remains `BUY,SELL` on
-`:8080`.
+they do not overlap the main service. The main service is also long-only on
+`:8080` (`SWINGMAN_DIRECTIONS=BUY` in `.env`); the short side is disabled. Set
+`BUY,SELL` explicitly to re-enable shorts.
 
 The building blocks are environment variables:
 
 ```
-SWINGMAN_DIRECTIONS=BUY        # BUY, SELL, or BUY,SELL (default)
+SWINGMAN_DIRECTIONS=BUY        # BUY (default) or BUY,SELL to re-enable shorts
 SWINGMAN_VARIANT=long-only     # label shown in the dashboard header
 SWINGMAN_DATA_DIR=...          # isolate the variant's ledger
 SWINGMAN_FIRST_SCAN_DELAY_MS=300000
@@ -213,6 +236,9 @@ scripts/generate-universe.ts
 scripts/copy-assets.mjs Copy dashboard into dist/
 scripts/install-launchd.sh
 scripts/install-longonly.sh
+scripts/backup.mjs      Snapshot data to Documents/TradingBackups/SwingMan
+scripts/backup-lib.mjs  Shared backup paths, file walker, README text
+scripts/restore-backup.mjs Restore a snapshot with a pre-restore safety copy
 scripts/reset-trades.mjs
 launchd/                main + long-only launch agents
 data/                   candidates.json, trades.json, scans.json (gitignored)
@@ -255,7 +281,8 @@ These behaviours are deliberate and worth knowing:
   `SWINGMAN_MAX_TRADES` (default 5000) resolved rows, the oldest move to
   `trades-archive.json`; summary and the engine scorecard still read the full
   lifetime record. `npm run reset-trades -- --yes` archives the whole ledger to
-  `data/archive/<timestamp>/` for a clean out-of-sample cohort.
+  `~/Documents/TradingBackups/SwingMan/resets/<timestamp>/` for a clean
+  out-of-sample cohort.
 - **The stop sits beyond the recent 5-bar structure, with risk bounded to
   between one ATR and the target.** A 20-bar swing extreme is a poor stop on a
   short after a decline: it pushed risk to 3-16 ATR and reward/risk down to

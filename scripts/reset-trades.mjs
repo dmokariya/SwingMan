@@ -4,15 +4,17 @@
  *   npm run reset-trades -- --yes
  *
  * Nothing is deleted: trades, scans, candidates and the trade archive move to
- * data/archive/<timestamp>/. Restart the service afterwards so the in-memory
- * ledger is cleared too.
+ * ~/Documents/TradingBackups/SwingMan/resets/<timestamp>/ (override with
+ * SWINGMAN_BACKUP_DIR). Restart the service afterwards so the in-memory ledger
+ * is cleared too.
  */
 import { existsSync, mkdirSync, renameSync } from "fs";
-import { dirname, join } from "path";
+import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
+import { defaultBackupDir, defaultDataDir, timestamp } from "./backup-lib.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const dataDir = process.env.SWINGMAN_DATA_DIR || join(root, "data");
+const dataDir = defaultDataDir(root);
 
 if (!process.argv.includes("--yes")) {
   console.error("Refusing to reset without confirmation.");
@@ -20,12 +22,7 @@ if (!process.argv.includes("--yes")) {
   process.exit(1);
 }
 
-const stamp = new Date()
-  .toISOString()
-  .replace(/[:.]/g, "-")
-  .replace("T", "_")
-  .slice(0, 19);
-const archive = join(dataDir, "archive", stamp);
+const archive = resolve(join(defaultBackupDir(), "resets", timestamp()));
 mkdirSync(archive, { recursive: true });
 
 const files = ["trades.json", "trades-archive.json", "scans.json", "candidates.json"];

@@ -14,6 +14,8 @@
     "test": "tsx --test \"src/**/*.test.ts\"",
     "backtest": "tsx scripts/backtest.ts",
     "universe": "tsx scripts/generate-universe.ts",
+    "backup": "node scripts/backup.mjs",
+    "restore": "node scripts/restore-backup.mjs",
     "reset-trades": "node scripts/reset-trades.mjs"
   },
   "engines": {
