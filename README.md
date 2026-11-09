@@ -152,8 +152,13 @@ The dashboard always shows the regime read (SPY 200-DMA + breadth) regardless.
 
 ## Paper variants
 
+> As of 2026-11-09 the main service at `:8080` is the single long-only cohort.
+> The separate `:8081` variant has been retired, and its clean ledger was
+> promoted into `data/`. The script below remains available if you want to run
+> an isolated second cohort again.
+
 A variant runs the same scan and tracker in a **separate data directory and
-port**, so it never touches the main cohort. The included long-only variant:
+port**, so it never touches the main cohort. The optional long-only variant:
 
 ```bash
 ./scripts/install-longonly.sh
