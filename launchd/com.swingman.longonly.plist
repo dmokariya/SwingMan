@@ -35,11 +35,18 @@
         <string>300000</string>
     </dict>
 
+    <!-- PowerStation is the authority for on/off; launchd must not self-start. -->
     <key>RunAtLoad</key>
-    <true/>
+    <false/>
 
     <key>KeepAlive</key>
     <true/>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
 
     <key>StandardOutPath</key>
     <string>__ROOT__/logs/swingman-longonly.log</string>

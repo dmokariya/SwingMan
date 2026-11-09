@@ -22,3 +22,6 @@ sed \
 launchctl bootout "gui/$(id -u)/com.swingman.server" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$DEST"
 echo "Installed $DEST"
+# RunAtLoad is false: PowerStation owns on/off and kickstarts the job when its
+# dashboard says SwingMan should be on.
+echo "Start SwingMan from PowerStation (http://127.0.0.1:1111), not launchctl."

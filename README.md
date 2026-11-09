@@ -205,15 +205,20 @@ paths and the current `node` binary:
 ```
 
 The script fills the placeholders in `launchd/com.swingman.server.plist` and
-bootstraps it. To stop and remove it:
+loads it. To remove it:
 
 ```bash
 launchctl bootout gui/$(id -u)/com.swingman.server
 rm ~/Library/LaunchAgents/com.swingman.server.plist
 ```
 
-`RunAtLoad` starts it at boot; `KeepAlive` restarts it on crash. Logs land in
-`logs/swingman.log` and `logs/swingman.error.log`.
+**PowerStation is the authority for on/off.** The agent uses `RunAtLoad=false`,
+so launchd does not start SwingMan at login; PowerStation restores its remembered
+state and starts the job through launchd when the dashboard says it is on.
+`KeepAlive` only restarts a job PowerStation already started, and
+`ProcessType=Background` + `ThrottleInterval=10` keep crash restarts cheap.
+Start and stop it from <http://127.0.0.1:1111>, not with `launchctl`. Logs land
+in `logs/swingman.log` and `logs/swingman.error.log`.
 
 ## Layout
 

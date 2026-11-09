@@ -21,5 +21,8 @@ sed \
 
 launchctl bootout "gui/$(id -u)/com.swingman.longonly" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$DEST"
+# RunAtLoad is false so this manual variant does not fight PowerStation at boot;
+# start it explicitly now.
+launchctl kickstart "gui/$(id -u)/com.swingman.longonly" 2>/dev/null || true
 echo "Installed $DEST"
 echo "Long-only variant: http://127.0.0.1:8081 (data: $ROOT/data/long-only)"
