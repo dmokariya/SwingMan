@@ -108,5 +108,3 @@ npm run restore -- --force
 ```
 
 > The app has no login. It binds to loopback and rejects cross-origin mutations; binding elsewhere requires `SWINGMAN_ALLOW_REMOTE=true` and a reverse proxy with authentication.
-
-Built with AI-assisted development under my direction.
